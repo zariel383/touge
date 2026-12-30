@@ -333,6 +333,7 @@ export class GlossaryPopoverController {
   private readonly hoverMq: MediaQueryList;
   private activeTermEl: HTMLElement | null = null;
   private pinnedByTap = false;
+  private hoverShownAt = 0;
   private hideTimer: number | null = null;
 
   constructor(root: HTMLElement) {
@@ -383,7 +384,7 @@ export class GlossaryPopoverController {
   }
 
   private getTermTarget(target: EventTarget | null): HTMLElement | null {
-    if (!(target instanceof HTMLElement)) return null;
+    if (!(target instanceof Element)) return null;
     return target.closest('[data-term]') as HTMLElement | null;
   }
 
@@ -396,6 +397,9 @@ export class GlossaryPopoverController {
     this.clearHideTimer();
     this.activeTermEl = el;
     this.pinnedByTap = pin;
+    if (!pin) {
+      this.hoverShownAt = Date.now();
+    }
 
     const unitHtml = entry.unit
       ? `<span class="cl-glossary-unit">${escapeAttr(entry.unit)}</span>`
@@ -435,7 +439,7 @@ export class GlossaryPopoverController {
 
   private readonly onPointerEnter = (ev: PointerEvent): void => {
     if (!this.hoverMq.matches || ev.pointerType === 'touch') return;
-    if (ev.target instanceof HTMLElement && ev.target.closest('.cl-glossary-popover')) {
+    if (ev.target instanceof Element && ev.target.closest('.cl-glossary-popover')) {
       this.clearHideTimer();
       return;
     }
@@ -448,7 +452,7 @@ export class GlossaryPopoverController {
     if (!this.hoverMq.matches || ev.pointerType === 'touch' || this.pinnedByTap) return;
     const leavingTerm = this.getTermTarget(ev.target);
     const leavingPopover =
-      ev.target instanceof HTMLElement && Boolean(ev.target.closest('.cl-glossary-popover'));
+      ev.target instanceof Element && Boolean(ev.target.closest('.cl-glossary-popover'));
     if (!leavingTerm && !leavingPopover) return;
     this.clearHideTimer();
     this.hideTimer = window.setTimeout(() => {
@@ -472,7 +476,7 @@ export class GlossaryPopoverController {
   };
 
   private readonly onClick = (ev: MouseEvent): void => {
-    const target = ev.target as HTMLElement | null;
+    const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
 
     if (target.closest('[data-glossary-close]')) {
@@ -491,7 +495,13 @@ export class GlossaryPopoverController {
       // Prevent parent buttons/toggles/labels from firing when tapping glossary triggers
       ev.preventDefault();
       ev.stopPropagation();
-      if (this.activeTermEl === termEl && this.pinnedByTap && !this.popoverEl.classList.contains('cl-hidden')) {
+      const justHovered = !this.pinnedByTap && Date.now() - this.hoverShownAt < 250;
+      if (
+        !justHovered &&
+        this.activeTermEl === termEl &&
+        this.pinnedByTap &&
+        !this.popoverEl.classList.contains('cl-hidden')
+      ) {
         this.hide();
       } else {
         this.showFor(termEl, true);

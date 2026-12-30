@@ -2131,6 +2131,11 @@ input[type='range'].cl-range::-moz-range-thumb {
   outline: none;
 }
 
+.cl-term-btn > svg,
+.cl-glossary-close > svg {
+  pointer-events: none;
+}
+
 .cl-glossary-popover {
   position: fixed;
   z-index: 1700;
