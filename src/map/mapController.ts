@@ -2,10 +2,12 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { catmullRomSpline, latLngToLocalMeters } from '../engine/geometry';
 import { getColorForRadius } from '../engine/physics';
-import type { DetectedCorner, HeatmapSegment, LocationPreset } from '../engine/types';
+import { getSelectionCentroid, vertexKey, type VertexRef } from '../engine/routeEditor';
+import type { DetectedCorner, HeatmapSegment, LocationPreset, RawWay } from '../engine/types';
 
 export type BasemapId = 'gsi_pale' | 'gsi_photo' | 'osm' | 'dark';
-export type MapMode = 'normal' | 'bbox' | 'trace';
+export type MapMode = 'normal' | 'bbox' | 'trace' | 'edit';
+export type EditSubMode = 'point' | 'add' | 'range';
 
 export interface MapBounds {
   south: number;
@@ -19,6 +21,11 @@ export interface MapControllerCallbacks {
   onBboxComplete?: (bounds: MapBounds) => void;
   onTracePointsChange?: (count: number) => void;
   onZoomChange?: (zoom: number) => void;
+  onEditVertexClick?: (ref: VertexRef) => void;
+  onEditVertexMove?: (ref: VertexRef, lat: number, lng: number, isEnd: boolean) => void;
+  onEditRouteInsert?: (lat: number, lng: number) => void;
+  onEditRangeSelect?: (bounds: MapBounds) => void;
+  onEditRangeMove?: (dLat: number, dLng: number, isEnd: boolean) => void;
 }
 
 export interface MapControllerOptions {
@@ -105,6 +112,30 @@ function createTraceVertexIcon(index: number): L.DivIcon {
   });
 }
 
+function createEditVertexIcon(isSelected: boolean, isEndPoint: boolean): L.DivIcon {
+  const cls = isSelected
+    ? 'cl-edit-vertex cl-edit-vertex--selected'
+    : isEndPoint
+      ? 'cl-edit-vertex cl-edit-vertex--endpoint'
+      : 'cl-edit-vertex';
+  const sz = isSelected ? 18 : 14;
+  return L.divIcon({
+    className: cls,
+    html: '<span></span>',
+    iconSize: [sz, sz],
+    iconAnchor: [sz / 2, sz / 2],
+  });
+}
+
+function createRangeHandleIcon(count: number): L.DivIcon {
+  return L.divIcon({
+    className: 'cl-range-handle',
+    html: `<span>${count}点 移動</span>`,
+    iconSize: [78, 24],
+    iconAnchor: [39, 32],
+  });
+}
+
 export class MapController {
   private readonly map: L.Map;
   private readonly container: HTMLElement;
@@ -115,6 +146,7 @@ export class MapController {
   private readonly roadHeatmapLayer: L.LayerGroup;
   private readonly cornerMarkerLayer: L.LayerGroup;
   private readonly traceLayer: L.LayerGroup;
+  private readonly editLayer: L.LayerGroup;
 
   private readonly cornerMarkers = new Map<number, L.Marker>();
   private tracePoints: [number, number][] = [];
@@ -122,23 +154,42 @@ export class MapController {
   private tracePreviewLine: L.Polyline | null = null;
 
   private mode: MapMode = 'normal';
+  private editSubMode: EditSubMode = 'point';
+  private editWays: RawWay[] = [];
+  private editSelection: VertexRef[] = [];
+  private rangeDragOrigin: L.LatLng | null = null;
+  private editDraggingMarker = false;
   private bboxStartLatLng: L.LatLng | null = null;
   private bboxRect: L.Rectangle | null = null;
   private bboxActive = false;
 
   private readonly handleMapClick = (e: L.LeafletMouseEvent): void => {
-    if (this.mode !== 'trace') return;
-    this.tracePoints.push([e.latlng.lat, e.latlng.lng]);
-    this.rebuildTraceLayer();
-    this.callbacks.onTracePointsChange?.(this.tracePoints.length);
+    if (this.mode === 'trace') {
+      this.tracePoints.push([e.latlng.lat, e.latlng.lng]);
+      this.rebuildTraceLayer();
+      this.callbacks.onTracePointsChange?.(this.tracePoints.length);
+      return;
+    }
+    if (this.mode === 'edit' && this.editSubMode === 'add') {
+      this.callbacks.onEditRouteInsert?.(e.latlng.lat, e.latlng.lng);
+    }
   };
 
   private readonly handleZoomEnd = (): void => {
     this.callbacks.onZoomChange?.(this.map.getZoom());
   };
 
+  private isBboxGestureActive(): boolean {
+    return this.mode === 'bbox' || (this.mode === 'edit' && this.editSubMode === 'range');
+  }
+
+  private isInsideEditHandle(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    return Boolean(target.closest('.cl-edit-vertex, .cl-range-handle'));
+  }
+
   private readonly handleMouseDown = (e: MouseEvent): void => {
-    if (this.mode !== 'bbox' || e.button !== 0) return;
+    if (!this.isBboxGestureActive() || e.button !== 0 || this.isInsideEditHandle(e.target)) return;
     e.preventDefault();
     this.startBbox(e.clientX, e.clientY);
   };
@@ -156,7 +207,7 @@ export class MapController {
   };
 
   private readonly handleTouchStart = (e: TouchEvent): void => {
-    if (this.mode !== 'bbox' || e.touches.length !== 1) return;
+    if (!this.isBboxGestureActive() || e.touches.length !== 1 || this.isInsideEditHandle(e.target)) return;
     e.preventDefault();
     const touch = e.touches[0];
     this.startBbox(touch.clientX, touch.clientY);
@@ -207,6 +258,7 @@ export class MapController {
     this.roadHeatmapLayer = L.layerGroup().addTo(this.map);
     this.cornerMarkerLayer = L.layerGroup().addTo(this.map);
     this.traceLayer = L.layerGroup().addTo(this.map);
+    this.editLayer = L.layerGroup().addTo(this.map);
 
     this.setBasemap(options.basemap ?? 'gsi_pale');
 
@@ -262,6 +314,14 @@ export class MapController {
     const north = Math.max(start.lat, current.lat);
     const west = Math.min(start.lng, current.lng);
     const east = Math.max(start.lng, current.lng);
+
+    if (this.mode === 'edit' && this.editSubMode === 'range') {
+      if (north - south < MIN_BBOX_DELTA * 0.25 && east - west < MIN_BBOX_DELTA * 0.25) {
+        return;
+      }
+      this.callbacks.onEditRangeSelect?.({ south, west, north, east });
+      return;
+    }
 
     if (north - south < MIN_BBOX_DELTA || east - west < MIN_BBOX_DELTA) {
       return;
@@ -435,22 +495,212 @@ export class MapController {
 
     this.container.classList.toggle('cl-mode-bbox', mode === 'bbox');
     this.container.classList.toggle('cl-mode-trace', mode === 'trace');
+    this.container.classList.toggle('cl-mode-edit', mode === 'edit');
 
-    if (mode === 'bbox') {
+    if (mode !== 'edit') {
+      this.editLayer.clearLayers();
+      this.editWays = [];
+      this.editSelection = [];
+    }
+
+    this.applyModeInteractions();
+  }
+
+  setEditSubMode(subMode: EditSubMode): void {
+    this.cancelBbox();
+    this.editSubMode = subMode;
+    this.applyModeInteractions();
+    if (this.mode === 'edit') {
+      this.rebuildEditLayer();
+    }
+  }
+
+  private applyModeInteractions(): void {
+    if (this.mode === 'bbox' || (this.mode === 'edit' && this.editSubMode === 'range')) {
       this.map.dragging.disable();
       this.map.doubleClickZoom.disable();
       this.container.style.cursor = 'crosshair';
       this.container.style.touchAction = 'none';
-    } else if (mode === 'trace') {
+    } else if (this.mode === 'trace') {
       this.map.dragging.enable();
       this.map.doubleClickZoom.disable();
       this.container.style.cursor = 'crosshair';
+      this.container.style.touchAction = '';
+    } else if (this.mode === 'edit' && this.editSubMode === 'add') {
+      this.map.dragging.enable();
+      this.map.doubleClickZoom.disable();
+      this.container.style.cursor = 'copy';
+      this.container.style.touchAction = '';
+    } else if (this.mode === 'edit') {
+      this.map.dragging.enable();
+      this.map.doubleClickZoom.disable();
+      this.container.style.cursor = '';
       this.container.style.touchAction = '';
     } else {
       this.map.dragging.enable();
       this.map.doubleClickZoom.enable();
       this.container.style.cursor = '';
       this.container.style.touchAction = '';
+    }
+  }
+
+  renderEditState(ways: RawWay[], selection: VertexRef[], subMode: EditSubMode): void {
+    this.editWays = ways;
+    this.editSelection = selection;
+    this.editSubMode = subMode;
+    if (this.editDraggingMarker) return;
+    if (this.mode === 'edit') {
+      this.applyModeInteractions();
+      this.rebuildEditLayer();
+    }
+  }
+
+  private rebuildEditLayer(): void {
+    this.editLayer.clearLayers();
+    if (this.mode !== 'edit') return;
+
+    const selectedSet = new Set(this.editSelection.map(vertexKey));
+
+    // Base editable polylines + wide invisible hit layer for 'add' sub-mode
+    this.editWays.forEach((way) => {
+      if (way.coords.length < 2) return;
+      L.polyline(way.coords, {
+        color: '#0B0C0E',
+        weight: 6.5,
+        opacity: 0.72,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(this.editLayer);
+
+      L.polyline(way.coords, {
+        color: this.editSubMode === 'add' ? '#A3E635' : '#FF5A1F',
+        weight: 2.5,
+        opacity: 0.9,
+        dashArray: this.editSubMode === 'add' ? '5 4' : undefined,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false,
+      }).addTo(this.editLayer);
+
+      if (this.editSubMode === 'add') {
+        const hitLine = L.polyline(way.coords, {
+          color: '#FFFFFF',
+          weight: 22,
+          opacity: 0.01,
+          lineCap: 'round',
+          lineJoin: 'round',
+          interactive: true,
+        });
+        hitLine.on('click', (evt: L.LeafletMouseEvent) => {
+          L.DomEvent.stopPropagation(evt);
+          this.callbacks.onEditRouteInsert?.(evt.latlng.lat, evt.latlng.lng);
+        });
+        hitLine.addTo(this.editLayer);
+      }
+    });
+
+    // Vertex markers for point & range editing
+    const showVertices = this.editSubMode !== 'add';
+    if (showVertices) {
+      this.editWays.forEach((way, wayIdx) => {
+        way.coords.forEach(([lat, lng], ptIdx) => {
+          const ref: VertexRef = { wayIdx, ptIdx };
+          const isSelected = selectedSet.has(vertexKey(ref));
+          const isEndPoint = ptIdx === 0 || ptIdx === way.coords.length - 1;
+          const marker = L.marker([lat, lng], {
+            draggable: this.editSubMode === 'point' || isSelected,
+            icon: createEditVertexIcon(isSelected, isEndPoint),
+            zIndexOffset: isSelected ? 900 : 400 + (isEndPoint ? 40 : 0),
+          });
+
+          marker.on('click', (evt: L.LeafletMouseEvent) => {
+            L.DomEvent.stopPropagation(evt);
+            this.callbacks.onEditVertexClick?.(ref);
+          });
+
+          if (this.editSubMode === 'point') {
+            marker.on('dragstart', () => {
+              this.editDraggingMarker = true;
+            });
+            marker.on('drag', (evt: L.LeafletEvent) => {
+              const pos = (evt.target as L.Marker).getLatLng();
+              this.callbacks.onEditVertexMove?.(ref, pos.lat, pos.lng, false);
+            });
+            marker.on('dragend', (evt: L.DragEndEvent) => {
+              const pos = (evt.target as L.Marker).getLatLng();
+              this.editDraggingMarker = false;
+              this.callbacks.onEditVertexMove?.(ref, pos.lat, pos.lng, true);
+            });
+          } else if (isSelected) {
+            marker.on('dragstart', (evt: L.LeafletEvent) => {
+              this.editDraggingMarker = true;
+              this.rangeDragOrigin = (evt.target as L.Marker).getLatLng();
+            });
+            marker.on('drag', (evt: L.LeafletEvent) => {
+              if (!this.rangeDragOrigin) return;
+              const pos = (evt.target as L.Marker).getLatLng();
+              this.callbacks.onEditRangeMove?.(
+                pos.lat - this.rangeDragOrigin.lat,
+                pos.lng - this.rangeDragOrigin.lng,
+                false
+              );
+            });
+            marker.on('dragend', (evt: L.DragEndEvent) => {
+              const origin = this.rangeDragOrigin;
+              const pos = (evt.target as L.Marker).getLatLng();
+              this.rangeDragOrigin = null;
+              this.editDraggingMarker = false;
+              if (!origin) return;
+              this.callbacks.onEditRangeMove?.(
+                pos.lat - origin.lat,
+                pos.lng - origin.lng,
+                true
+              );
+            });
+          }
+
+          marker.addTo(this.editLayer);
+        });
+      });
+    }
+
+    // Group move handle at centroid when >= 1 vertices selected in range mode
+    if (this.editSubMode === 'range' && this.editSelection.length > 0) {
+      const centroid = getSelectionCentroid(this.editWays, this.editSelection);
+      if (centroid) {
+        const handle = L.marker(centroid, {
+          draggable: true,
+          icon: createRangeHandleIcon(this.editSelection.length),
+          zIndexOffset: 1100,
+        });
+        handle.on('dragstart', (evt: L.LeafletEvent) => {
+          this.editDraggingMarker = true;
+          this.rangeDragOrigin = (evt.target as L.Marker).getLatLng();
+        });
+        handle.on('drag', (evt: L.LeafletEvent) => {
+          if (!this.rangeDragOrigin) return;
+          const pos = (evt.target as L.Marker).getLatLng();
+          this.callbacks.onEditRangeMove?.(
+            pos.lat - this.rangeDragOrigin.lat,
+            pos.lng - this.rangeDragOrigin.lng,
+            false
+          );
+        });
+        handle.on('dragend', (evt: L.DragEndEvent) => {
+          const origin = this.rangeDragOrigin;
+          const pos = (evt.target as L.Marker).getLatLng();
+          this.rangeDragOrigin = null;
+          this.editDraggingMarker = false;
+          if (!origin) return;
+          this.callbacks.onEditRangeMove?.(
+            pos.lat - origin.lat,
+            pos.lng - origin.lng,
+            true
+          );
+        });
+        handle.addTo(this.editLayer);
+      }
     }
   }
 

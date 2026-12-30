@@ -12,6 +12,18 @@ import {
   getColorForRadius,
   getCornerTactics,
 } from '../engine/physics';
+import {
+  cloneRawWays,
+  deleteVertices,
+  findNearestPointOnWays,
+  insertVertexOnSegment,
+  moveVertex,
+  moveVerticesByDelta,
+  prepareEditableWays,
+  selectVerticesInBounds,
+  vertexKey,
+  type VertexRef,
+} from '../engine/routeEditor';
 import type {
   AlgoParams,
   CornerPhysicsInput,
@@ -23,7 +35,7 @@ import type {
   RiderPosture,
   SavedSession,
 } from '../engine/types';
-import { MapController, type BasemapId, type MapMode } from '../map/mapController';
+import { MapController, type BasemapId, type EditSubMode, type MapMode } from '../map/mapController';
 import { enrichCornersWithElevation } from '../services/elevation';
 import { searchPlace, type GeocoderResult } from '../services/geocoder';
 import { fetchOverpassByBounds } from '../services/overpass';
@@ -40,6 +52,7 @@ import {
   savePinnedPhysics,
 } from '../services/storage';
 import { BottomSheetController } from './bottomSheet';
+import { GlossaryPopoverController, termHintButton, termLabel } from './glossary';
 import { icon } from './icons';
 import { renderGCircle, renderLeanCrossSection } from './visualizer';
 
@@ -102,6 +115,7 @@ export class CornerLabApp {
   private readonly root: HTMLElement;
   private map: MapController | null = null;
   private sheet: BottomSheetController | null = null;
+  private glossary: GlossaryPopoverController | null = null;
 
   // Core data & analysis state
   private rawWays: RawWay[] = [];
@@ -132,6 +146,13 @@ export class CornerLabApp {
   private basemap: BasemapId = 'dark';
   private mapMode: MapMode = 'normal';
   private traceCount = 0;
+  private editSubMode: EditSubMode = 'point';
+  private editSelection: VertexRef[] = [];
+  private editUndoStack: RawWay[][] = [];
+  private editRedoStack: RawWay[][] = [];
+  private editBaseWays: RawWay[] | null = null;
+  private editOriginalWays: RawWay[] | null = null;
+  private editOriginalSourceType: SavedSession['sourceType'] | null = null;
   private pendingDeleteSessionId: string | null = null;
   private deleteConfirmTimer: number | null = null;
   private elevJobToken = 0;
@@ -166,6 +187,7 @@ export class CornerLabApp {
     this.buildShell();
     this.initMap();
     this.initBottomSheet();
+    this.glossary = new GlossaryPopoverController(this.root);
     this.bindGlobalEvents();
     this.loadSampleData(true);
     this.renderModeBar();
@@ -247,6 +269,9 @@ export class CornerLabApp {
               </button>
               <button type="button" class="cl-tool-btn" data-action="toggle-trace" data-mode-btn="trace">
                 ${icon('penTrace', 14)}<span>手動解析</span>
+              </button>
+              <button type="button" class="cl-tool-btn" data-action="toggle-edit" data-mode-btn="edit">
+                ${icon('edit', 14)}<span>ルート編集</span>
               </button>
 
               <select id="cl-basemap-select" class="cl-basemap-select" aria-label="背景地図">
@@ -347,6 +372,11 @@ export class CornerLabApp {
       onZoomChange: (zoom) => {
         this.zoomReadoutEl.textContent = `Z${Math.round(zoom)}`;
       },
+      onEditVertexClick: (ref) => this.handleEditVertexClick(ref),
+      onEditVertexMove: (ref, lat, lng, isEnd) => this.handleEditVertexMove(ref, lat, lng, isEnd),
+      onEditRouteInsert: (lat, lng) => this.handleEditRouteInsert(lat, lng),
+      onEditRangeSelect: (bounds) => this.handleEditRangeSelect(bounds),
+      onEditRangeMove: (dLat, dLng, isEnd) => this.handleEditRangeMove(dLat, dLng, isEnd),
     });
     this.map.setBasemap(this.basemap);
     this.map.setView([preset.lat, preset.lng], preset.zoom);
@@ -475,10 +505,33 @@ export class CornerLabApp {
       }
     });
 
-    // Escape closes modal
+    // Keyboard shortcuts (Escape / Undo / Redo / Delete in edit mode)
     window.addEventListener('keydown', (ev) => {
       if (ev.key === 'Escape' && this.modalOpen) {
         this.setModalOpen(false);
+        return;
+      }
+      const target = ev.target as HTMLElement | null;
+      const isTextField =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement;
+      if (this.mapMode === 'edit' && !isTextField) {
+        if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'z' && !ev.shiftKey) {
+          ev.preventDefault();
+          this.undoEdit();
+        } else if (
+          (ev.ctrlKey || ev.metaKey) &&
+          (ev.key.toLowerCase() === 'y' || (ev.shiftKey && ev.key.toLowerCase() === 'z'))
+        ) {
+          ev.preventDefault();
+          this.redoEdit();
+        } else if (ev.key === 'Delete' || ev.key === 'Backspace') {
+          if (this.editSelection.length > 0) {
+            ev.preventDefault();
+            this.deleteSelectedEditVertices();
+          }
+        }
       }
     });
   }
@@ -503,8 +556,45 @@ export class CornerLabApp {
       case 'toggle-trace':
         this.setMapMode(this.mapMode === 'trace' ? 'normal' : 'trace');
         break;
+      case 'toggle-edit':
+        if (this.mapMode === 'edit') {
+          this.finishRouteEdit();
+        } else {
+          this.enterRouteEdit();
+        }
+        break;
+      case 'edit-submode': {
+        const sub = el.dataset.submode as EditSubMode | undefined;
+        if (sub && this.mapMode === 'edit') {
+          this.editSubMode = sub;
+          this.editSelection = [];
+          this.map?.setEditSubMode(sub);
+          this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+          this.renderModeBar();
+        }
+        break;
+      }
+      case 'edit-delete-selected':
+        this.deleteSelectedEditVertices();
+        break;
+      case 'edit-undo':
+        this.undoEdit();
+        break;
+      case 'edit-redo':
+        this.redoEdit();
+        break;
+      case 'edit-cancel':
+        this.cancelRouteEdit();
+        break;
+      case 'edit-done':
+        this.finishRouteEdit();
+        break;
       case 'cancel-mode':
-        this.setMapMode('normal');
+        if (this.mapMode === 'edit') {
+          this.cancelRouteEdit();
+        } else {
+          this.setMapMode('normal');
+        }
         break;
       case 'trace-zoom':
         this.map?.zoomIn();
@@ -684,11 +774,183 @@ export class CornerLabApp {
     }
   }
 
+  private enterRouteEdit(): void {
+    if (this.rawWays.length === 0) {
+      this.toast('先に道路を解析するかテスト峠データを読み込んでください', 'warn');
+      return;
+    }
+    this.editOriginalWays = cloneRawWays(this.rawWays);
+    this.editOriginalSourceType = this.sourceType;
+    this.rawWays = prepareEditableWays(this.rawWays, this.sourceType === 'trace');
+    this.editBaseWays = null;
+    this.editUndoStack = [];
+    this.editRedoStack = [];
+    this.editSelection = [];
+    this.editSubMode = 'point';
+    this.setMapMode('edit');
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.toast('ルート編集モード: ポイント移動・消去 / 追加 / 範囲一括操作', 'info');
+  }
+
+  private pushEditUndo(snapshot: RawWay[]): void {
+    this.editUndoStack.push(cloneRawWays(snapshot));
+    if (this.editUndoStack.length > 40) {
+      this.editUndoStack.shift();
+    }
+    this.editRedoStack = [];
+  }
+
+  private handleEditVertexClick(ref: VertexRef): void {
+    const key = vertexKey(ref);
+    const exists = this.editSelection.some((s) => vertexKey(s) === key);
+    if (exists) {
+      this.editSelection = this.editSelection.filter((s) => vertexKey(s) !== key);
+    } else {
+      this.editSelection = [...this.editSelection, ref];
+    }
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.renderModeBar();
+  }
+
+  private handleEditVertexMove(ref: VertexRef, lat: number, lng: number, isEnd: boolean): void {
+    if (!this.editBaseWays) {
+      this.editBaseWays = cloneRawWays(this.rawWays);
+    }
+    const nextWays = moveVertex(this.editBaseWays, ref, lat, lng);
+    this.rawWays = nextWays;
+    this.runAnalysisAndRender();
+    if (isEnd) {
+      this.pushEditUndo(this.editBaseWays);
+      this.editBaseWays = null;
+      this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+      this.renderModeBar();
+    }
+  }
+
+  private handleEditRouteInsert(lat: number, lng: number): void {
+    const hit = findNearestPointOnWays(this.rawWays, lat, lng, 60);
+    if (!hit) {
+      this.toast('ルート線上の近くをタップして頂点を追加してください', 'warn');
+      return;
+    }
+    this.pushEditUndo(this.rawWays);
+    this.rawWays = insertVertexOnSegment(this.rawWays, hit.wayIdx, hit.segIdx, hit.lat, hit.lng);
+    this.editSelection = [{ wayIdx: hit.wayIdx, ptIdx: hit.segIdx + 1 }];
+    this.runAnalysisAndRender();
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.renderModeBar();
+    this.toast('ルート上に頂点を追加しました', 'success');
+  }
+
+  private handleEditRangeSelect(bounds: {
+    south: number;
+    west: number;
+    north: number;
+    east: number;
+  }): void {
+    this.editSelection = selectVerticesInBounds(this.rawWays, bounds);
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.renderModeBar();
+    if (this.editSelection.length > 0) {
+      this.toast(`${this.editSelection.length} 点を範囲選択しました（ハンドルで移動 / 削除可）`, 'info');
+    } else {
+      this.toast('選択範囲内にポイントが見つかりませんでした', 'warn');
+    }
+  }
+
+  private handleEditRangeMove(dLat: number, dLng: number, isEnd: boolean): void {
+    if (this.editSelection.length === 0) return;
+    if (!this.editBaseWays) {
+      this.editBaseWays = cloneRawWays(this.rawWays);
+    }
+    const nextWays = moveVerticesByDelta(this.editBaseWays, this.editSelection, dLat, dLng);
+    this.rawWays = nextWays;
+    this.runAnalysisAndRender();
+    if (isEnd) {
+      this.pushEditUndo(this.editBaseWays);
+      this.editBaseWays = null;
+      this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+      this.renderModeBar();
+    }
+  }
+
+  private deleteSelectedEditVertices(): void {
+    if (this.editSelection.length === 0) {
+      this.toast('削除するポイントを選択してください', 'warn');
+      return;
+    }
+    const count = this.editSelection.length;
+    this.pushEditUndo(this.rawWays);
+    this.rawWays = deleteVertices(this.rawWays, this.editSelection);
+    this.editSelection = [];
+    this.runAnalysisAndRender();
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.renderModeBar();
+    this.toast(`${count} 点を削除しました`, 'info');
+  }
+
+  private undoEdit(): void {
+    const prev = this.editUndoStack.pop();
+    if (!prev) return;
+    this.editRedoStack.push(cloneRawWays(this.rawWays));
+    this.rawWays = prev;
+    this.editSelection = [];
+    this.editBaseWays = null;
+    this.runAnalysisAndRender();
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.renderModeBar();
+  }
+
+  private redoEdit(): void {
+    const next = this.editRedoStack.pop();
+    if (!next) return;
+    this.editUndoStack.push(cloneRawWays(this.rawWays));
+    this.rawWays = next;
+    this.editSelection = [];
+    this.editBaseWays = null;
+    this.runAnalysisAndRender();
+    this.map?.renderEditState(this.rawWays, this.editSelection, this.editSubMode);
+    this.renderModeBar();
+  }
+
+  private cancelRouteEdit(): void {
+    if (this.editOriginalWays) {
+      this.rawWays = this.editOriginalWays;
+    }
+    if (this.editOriginalSourceType) {
+      this.sourceType = this.editOriginalSourceType;
+    }
+    this.editOriginalWays = null;
+    this.editOriginalSourceType = null;
+    this.editBaseWays = null;
+    this.editUndoStack = [];
+    this.editRedoStack = [];
+    this.editSelection = [];
+    this.setMapMode('normal');
+    this.runAnalysisAndRender();
+    this.toast('ルート編集をキャンセルしました', 'info');
+  }
+
+  private finishRouteEdit(): void {
+    this.editOriginalWays = null;
+    this.editOriginalSourceType = null;
+    this.editBaseWays = null;
+    this.editUndoStack = [];
+    this.editRedoStack = [];
+    this.editSelection = [];
+    this.setMapMode('normal');
+    this.runAnalysisAndRender();
+    void this.runElevationEnrichment();
+    this.toast(`ルート編集を確定しました（${this.corners.length} コーナー）`, 'success');
+  }
+
   private setMapMode(mode: MapMode): void {
+    this.glossary?.hide();
     this.mapMode = mode;
     this.map?.setMode(mode);
     this.mapEl.classList.toggle('is-bbox-mode', mode === 'bbox');
     this.mapEl.classList.toggle('is-trace-mode', mode === 'trace');
+    this.mapEl.classList.toggle('is-edit-mode', mode === 'edit');
 
     this.root.querySelectorAll('[data-mode-btn]').forEach((btn) => {
       const targetMode = (btn as HTMLElement).dataset.modeBtn;
@@ -721,6 +983,43 @@ export class CornerLabApp {
       return;
     }
 
+    if (this.mapMode === 'edit') {
+      const selCount = this.editSelection.length;
+      const canUndo = this.editUndoStack.length > 0;
+      const canRedo = this.editRedoStack.length > 0;
+      this.modeBarEl.innerHTML = `
+        <span class="cl-mode-badge">${icon('edit', 14)}ルート編集</span>
+        <div class="cl-mode-seg">
+          <button type="button" class="cl-tool-btn ${this.editSubMode === 'point' ? 'cl-tool-btn--active' : ''}" data-action="edit-submode" data-submode="point">
+            ${icon('cursor', 13)}<span>ポイント</span>
+          </button>
+          <button type="button" class="cl-tool-btn ${this.editSubMode === 'add' ? 'cl-tool-btn--active' : ''}" data-action="edit-submode" data-submode="add">
+            ${icon('plus', 13)}<span>追加</span>
+          </button>
+          <button type="button" class="cl-tool-btn ${this.editSubMode === 'range' ? 'cl-tool-btn--active' : ''}" data-action="edit-submode" data-submode="range">
+            ${icon('boxSelect', 13)}<span>範囲</span>
+          </button>
+        </div>
+        <span class="cl-mode-count">${selCount > 0 ? `選択 ${selCount}点` : this.editSubMode === 'add' ? '線上タップで追加' : this.editSubMode === 'range' ? 'ドラッグで範囲選択' : 'ドラッグで移動'}</span>
+        <button type="button" class="cl-tool-btn ${selCount > 0 ? 'cl-tool-btn--danger' : ''}" data-action="edit-delete-selected" ${selCount === 0 ? 'disabled' : ''}>
+          ${icon('trash', 13)}<span>削除</span>
+        </button>
+        <button type="button" class="cl-tool-btn cl-tool-btn--icon" data-action="edit-undo" title="元に戻す (Ctrl+Z)" ${!canUndo ? 'disabled' : ''}>
+          ${icon('undo', 13)}
+        </button>
+        <button type="button" class="cl-tool-btn cl-tool-btn--icon" data-action="edit-redo" title="やり直す (Ctrl+Y)" ${!canRedo ? 'disabled' : ''}>
+          ${icon('redo', 13)}
+        </button>
+        <button type="button" class="cl-tool-btn cl-tool-btn--primary" data-action="edit-done">
+          ${icon('check', 13)}<span>完了</span>
+        </button>
+        <button type="button" class="cl-tool-btn" data-action="edit-cancel">
+          ${icon('close', 13)}<span>破棄</span>
+        </button>
+      `;
+      return;
+    }
+
     this.modeBarEl.innerHTML = `
       <span class="cl-mode-badge">${icon('penTrace', 14)}手動解析</span>
       <span class="cl-mode-count">${this.traceCount} 点</span>
@@ -740,6 +1039,7 @@ export class CornerLabApp {
   }
 
   private setModalOpen(open: boolean): void {
+    if (open) this.glossary?.hide();
     this.modalOpen = open;
     this.modalBackdropEl.classList.toggle('cl-hidden', !open);
   }
@@ -1233,7 +1533,7 @@ export class CornerLabApp {
       <div class="cl-hud-metrics">
         <div class="cl-metric-cell">
           <div class="cl-metric-label">
-            <span>${this.showCenterRadius ? 'R_ctr' : 'R_eff'}</span>
+            <span>${termLabel(this.showCenterRadius ? 'r_ctr' : 'r_eff', this.showCenterRadius ? 'R_ctr' : 'R_eff')}</span>
             <button type="button" class="cl-r-toggle" data-action="toggle-r-mode" title="中心線R / 有効R切替">
               ${this.showCenterRadius ? 'CTR' : 'EFF'}
             </button>
@@ -1242,32 +1542,32 @@ export class CornerLabApp {
         </div>
 
         <div class="cl-metric-cell cl-metric-cell--primary">
-          <div class="cl-metric-label"><span>v_ref</span><span>${Math.round(params.safetyFactor * 100)}%</span></div>
+          <div class="cl-metric-label"><span>${termLabel('v_ref', 'v_ref')}</span><span>${Math.round(params.safetyFactor * 100)}%</span></div>
           <div class="cl-metric-val ${vRefColor}">${fmt(result.vRefKmh, 0)}<span class="cl-metric-unit">km/h</span></div>
         </div>
 
         <div class="cl-metric-cell">
-          <div class="cl-metric-label"><span>v_lim</span><span>PHYS</span></div>
+          <div class="cl-metric-label"><span>${termLabel('v_lim', 'v_lim')}</span><span>PHYS</span></div>
           <div class="cl-metric-val">${fmt(result.vLimKmh, 0)}<span class="cl-metric-unit">km/h</span></div>
         </div>
 
         <div class="cl-metric-cell">
-          <div class="cl-metric-label"><span>d_brk</span><span>${fmt(result.vSightKmh, 0)}k</span></div>
+          <div class="cl-metric-label"><span>${termLabel('d_brk', 'd_brk')}</span><span>${fmt(result.vSightKmh, 0)}k</span></div>
           <div class="cl-metric-val ${result.brakingStartDistM > 35 ? 'cl-metric-val--amber' : ''}">${fmt(result.brakingStartDistM, 0)}<span class="cl-metric-unit">m</span></div>
         </div>
       </div>
 
       <div class="cl-axis-bars">
         <div class="cl-axis-bar ${result.bottleneck === 'friction' ? 'is-bottleneck' : ''}">
-          <div class="cl-axis-bar-top"><span>FRICTION</span><span>${fmt(result.vMuKmh, 0)}</span></div>
+          <div class="cl-axis-bar-top"><span>${termLabel('bottleneck_friction', 'FRICTION')}</span><span>${fmt(result.vMuKmh, 0)}</span></div>
           <div class="cl-axis-track"><div class="cl-axis-fill" style="width:${muPct.toFixed(1)}%;background:#EF4444"></div></div>
         </div>
         <div class="cl-axis-bar ${result.bottleneck === 'bank' ? 'is-bottleneck' : ''}">
-          <div class="cl-axis-bar-top"><span>BANK</span><span>${fmt(result.vBankKmh, 0)}</span></div>
+          <div class="cl-axis-bar-top"><span>${termLabel('bottleneck_bank', 'BANK')}</span><span>${fmt(result.vBankKmh, 0)}</span></div>
           <div class="cl-axis-track"><div class="cl-axis-fill" style="width:${bankPct.toFixed(1)}%;background:#F59E0B"></div></div>
         </div>
         <div class="cl-axis-bar ${result.bottleneck === 'sight' ? 'is-bottleneck' : ''}">
-          <div class="cl-axis-bar-top"><span>SIGHT</span><span>${fmt(result.vSightKmh, 0)}</span></div>
+          <div class="cl-axis-bar-top"><span>${termLabel('bottleneck_sight', 'SIGHT')}</span><span>${fmt(result.vSightKmh, 0)}</span></div>
           <div class="cl-axis-track"><div class="cl-axis-fill" style="width:${sightPct.toFixed(1)}%;background:#FF5A1F"></div></div>
         </div>
       </div>
@@ -1354,8 +1654,8 @@ export class CornerLabApp {
       <!-- Corner meta & OSM attributes -->
       <section class="cl-section">
         <div class="cl-chip-row">
-          <span class="cl-chip">弧長 ${fmt(corner.arcSpanM, 0)}m</span>
-          <span class="cl-chip">${elevText} ${escapeHtml(demBadge)}</span>
+          <span class="cl-chip">${termLabel('arc_span', `弧長 ${fmt(corner.arcSpanM, 0)}m`)}</span>
+          <span class="cl-chip">${termLabel('dem', `${elevText} ${demBadge}`.trim())}</span>
           <span class="cl-chip">R_ctr ${fmt(result.centerlineRadiusM, 1)}m / R_eff ${fmt(result.effectiveRadiusM, 1)}m</span>
           ${osmChips.map((c) => `<span class="cl-chip cl-chip--orange">${escapeHtml(c)}</span>`).join('')}
         </div>
@@ -1379,18 +1679,18 @@ export class CornerLabApp {
       <!-- Quick Field Sliders -->
       <section class="cl-section">
         <div class="cl-section-header">
-          <span class="cl-section-title">${icon('sliders', 14)}<span>現地路面・視界テレメトリ</span></span>
+          <span class="cl-section-title">${icon('sliders', 14)}<span>${termLabel('sight_telemetry', '現地路面・視界テレメトリ')}</span></span>
           <span class="cl-chip ${this.physicsLocked ? 'cl-chip--amber' : ''}">
             ${this.physicsLocked ? '全体固定中' : corner.override ? '個別調整中' : '標準'}
           </span>
         </div>
 
         <div class="cl-field-list">
-          ${this.sliderRow('cantDeg', 'カント / バンク角', params.cantDeg, -12, 12, 0.5, 'local')}
+          ${this.sliderRow('cantDeg', 'カント / バンク角', params.cantDeg, -12, 12, 0.5, 'local', 'cant_deg')}
 
           <div class="cl-slider-row">
             <div class="cl-slider-head">
-              <span class="cl-slider-label">縦断勾配</span>
+              <span class="cl-slider-label">${termLabel('grade_pct', '縦断勾配')}</span>
               <span class="cl-slider-val-group">
                 ${
                   corner.autoGradePct !== null
@@ -1406,15 +1706,15 @@ export class CornerLabApp {
             <input type="range" class="cl-range" data-param-key="gradePct" data-scope="local" min="-15" max="15" step="0.5" value="${params.gradePct}" />
           </div>
 
-          ${this.sliderRow('mu', '路面摩擦係数 mu', params.mu, 0.35, 1.15, 0.01, 'local')}
-          ${this.sliderRow('sightDistanceM', '見通し距離', params.sightDistanceM, 10, 150, 1, 'local')}
-          ${this.sliderRow('laneWidthM', '車線幅', params.laneWidthM, 1.8, 4.5, 0.1, 'local')}
-          ${this.sliderRow('safetyFactor', '安全係数', params.safetyFactor, 0.5, 0.95, 0.01, 'local')}
+          ${this.sliderRow('mu', '路面摩擦係数 mu', params.mu, 0.35, 1.15, 0.01, 'local', 'mu')}
+          ${this.sliderRow('sightDistanceM', '見通し距離', params.sightDistanceM, 10, 150, 1, 'local', 'sight_distance')}
+          ${this.sliderRow('laneWidthM', '車線幅', params.laneWidthM, 1.8, 4.5, 0.1, 'local', 'lane_width')}
+          ${this.sliderRow('safetyFactor', '安全係数', params.safetyFactor, 0.5, 0.95, 0.01, 'local', 'safety_factor')}
 
-          <label class="cl-toggle-row">
-            <span>アウト・イン・アウト有効R補正を使用</span>
-            <input type="checkbox" class="cl-checkbox" data-toggle-key="useOutInOutLine" data-scope="local" ${params.useOutInOutLine ? 'checked' : ''} />
-          </label>
+          <div class="cl-toggle-row">
+            <span>${termLabel('out_in_out', 'アウト・イン・アウト有効R補正を使用')}</span>
+            <input type="checkbox" class="cl-checkbox" data-toggle-key="useOutInOutLine" data-scope="local" aria-label="アウト・イン・アウト有効R補正を使用" ${params.useOutInOutLine ? 'checked' : ''} />
+          </div>
         </div>
       </section>
 
@@ -1546,14 +1846,14 @@ export class CornerLabApp {
         </div>
 
         <div class="cl-field-list">
-          ${this.sliderRow('heightCm', '身長', this.globalParams.heightCm, 145, 200, 1, 'global')}
+          ${this.sliderRow('heightCm', '身長', this.globalParams.heightCm, 145, 200, 1, 'global', 'height_cm')}
           <div class="cl-field-grid-2">
-            ${this.sliderRow('weightKg', '体重', this.globalParams.weightKg, 40, 120, 1, 'global')}
-            ${this.sliderRow('gearWeightKg', '装備重量', this.globalParams.gearWeightKg, 0, 20, 1, 'global')}
+            ${this.sliderRow('weightKg', '体重', this.globalParams.weightKg, 40, 120, 1, 'global', 'weight_kg')}
+            ${this.sliderRow('gearWeightKg', '装備重量', this.globalParams.gearWeightKg, 0, 20, 1, 'global', 'gear_weight')}
           </div>
 
           <div class="cl-slider-row">
-            <span class="cl-slider-label">乗車姿勢</span>
+            <span class="cl-slider-label">${termLabel('posture', '乗車姿勢')}</span>
             <div class="cl-seg">
               ${(
                 [
@@ -1572,7 +1872,7 @@ export class CornerLabApp {
 
           <div class="cl-slider-row">
             <div class="cl-slider-head">
-              <span class="cl-slider-label">ハングオフ腰移動</span>
+              <span class="cl-slider-label">${termLabel('hang_off', 'ハングオフ腰移動')}</span>
               <span class="cl-slider-val" data-readout="hangOffCm">${this.formatParamReadout('hangOffCm', this.globalParams.hangOffCm)}</span>
             </div>
             <input type="range" class="cl-range" data-param-key="hangOffCm" data-scope="global" min="0" max="35" step="1" value="${this.globalParams.hangOffCm}" />
@@ -1603,33 +1903,36 @@ export class CornerLabApp {
           }).join('')}
         </select>
 
-        <button
-          type="button"
-          class="cl-details-summary ${this.vehicleDetailOpen ? 'is-open' : ''}"
-          data-action="toggle-vehicle-detail"
-        >
-          <span>詳細スペック・制動前提を開閉</span>
-          <span class="cl-chevron">${icon('chevronDown', 14)}</span>
-        </button>
+        <div class="cl-details-header-row">
+          <button
+            type="button"
+            class="cl-details-summary ${this.vehicleDetailOpen ? 'is-open' : ''}"
+            data-action="toggle-vehicle-detail"
+          >
+            <span>詳細スペック・制動前提を開閉</span>
+            <span class="cl-chevron">${icon('chevronDown', 14)}</span>
+          </button>
+          ${termHintButton('braking_assumptions', '制動前提の解説を表示')}
+        </div>
 
         ${
           this.vehicleDetailOpen
             ? `<div class="cl-details-body">
                 <div class="cl-field-grid-2">
-                  ${this.sliderRow('bikeWeightKg', '車重', this.globalParams.bikeWeightKg, 110, 320, 1, 'global')}
-                  ${this.sliderRow('bikeCgHeightM', '車両重心高', this.globalParams.bikeCgHeightM, 0.4, 0.72, 0.01, 'global')}
-                  ${this.sliderRow('seatHeightM', 'シート高', this.globalParams.seatHeightM, 0.68, 0.92, 0.005, 'global')}
-                  ${this.sliderRow('wheelbaseM', 'ホイールベース', this.globalParams.wheelbaseM, 1.25, 1.65, 0.005, 'global')}
-                  ${this.sliderRow('frontWeightRatio', '前軸荷重比', this.globalParams.frontWeightRatio, 0.4, 0.58, 0.01, 'global')}
-                  ${this.sliderRow('rearTireWidthMm', 'リアタイヤ幅', this.globalParams.rearTireWidthMm, 110, 210, 10, 'global')}
-                  ${this.sliderRow('bankLimitDeg', 'バンク限界角', this.globalParams.bankLimitDeg, 22, 58, 1, 'global')}
-                  ${this.sliderRow('approachSpeedKmh', '進入速度', this.globalParams.approachSpeedKmh, 30, 160, 5, 'global')}
-                  ${this.sliderRow('reactionTimeSec', '反応時間', this.globalParams.reactionTimeSec, 0.3, 1.5, 0.05, 'global')}
+                  ${this.sliderRow('bikeWeightKg', '車重', this.globalParams.bikeWeightKg, 110, 320, 1, 'global', 'bike_weight')}
+                  ${this.sliderRow('bikeCgHeightM', '車両重心高', this.globalParams.bikeCgHeightM, 0.4, 0.72, 0.01, 'global', 'bike_cg_height')}
+                  ${this.sliderRow('seatHeightM', 'シート高', this.globalParams.seatHeightM, 0.68, 0.92, 0.005, 'global', 'seat_height')}
+                  ${this.sliderRow('wheelbaseM', 'ホイールベース', this.globalParams.wheelbaseM, 1.25, 1.65, 0.005, 'global', 'wheelbase')}
+                  ${this.sliderRow('frontWeightRatio', '前軸荷重比', this.globalParams.frontWeightRatio, 0.4, 0.58, 0.01, 'global', 'front_weight_ratio')}
+                  ${this.sliderRow('rearTireWidthMm', 'リアタイヤ幅', this.globalParams.rearTireWidthMm, 110, 210, 10, 'global', 'rear_tire_width')}
+                  ${this.sliderRow('bankLimitDeg', 'バンク限界角', this.globalParams.bankLimitDeg, 22, 58, 1, 'global', 'bank_limit')}
+                  ${this.sliderRow('approachSpeedKmh', '進入速度', this.globalParams.approachSpeedKmh, 30, 160, 5, 'global', 'approach_speed')}
+                  ${this.sliderRow('reactionTimeSec', '反応時間', this.globalParams.reactionTimeSec, 0.3, 1.5, 0.05, 'global', 'reaction_time')}
                 </div>
-                <label class="cl-toggle-row" style="margin-top:8px">
-                  <span>見通し距離による速度制限を適用</span>
-                  <input type="checkbox" class="cl-checkbox" data-toggle-key="applySightCap" data-scope="global" ${this.globalParams.applySightCap ? 'checked' : ''} />
-                </label>
+                <div class="cl-toggle-row" style="margin-top:8px">
+                  <span>${termLabel('apply_sight_cap', '見通し距離による速度制限を適用')}</span>
+                  <input type="checkbox" class="cl-checkbox" data-toggle-key="applySightCap" data-scope="global" aria-label="見通し距離による速度制限を適用" ${this.globalParams.applySightCap ? 'checked' : ''} />
+                </div>
               </div>`
             : ''
         }
@@ -1654,9 +1957,9 @@ export class CornerLabApp {
         </div>
 
         <div class="cl-field-list">
-          ${this.algoSliderRow('resampleStepM', 'リサンプリング間隔', this.algo.resampleStepM, 5, 20, 1)}
-          ${this.algoSliderRow('smoothWindow', '平滑化ウィンドウ', this.algo.smoothWindow, 1, 7, 2)}
-          ${this.algoSliderRow('maxCornerR', 'コーナー検出最大R', this.algo.maxCornerR, 60, 320, 10)}
+          ${this.algoSliderRow('resampleStepM', 'リサンプリング間隔', this.algo.resampleStepM, 5, 20, 1, 'resample_step')}
+          ${this.algoSliderRow('smoothWindow', '平滑化ウィンドウ', this.algo.smoothWindow, 1, 7, 2, 'smooth_window')}
+          ${this.algoSliderRow('maxCornerR', 'コーナー検出最大R', this.algo.maxCornerR, 60, 320, 10, 'max_corner_r')}
         </div>
 
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:5px">
@@ -1766,12 +2069,14 @@ export class CornerLabApp {
     min: number,
     max: number,
     step: number,
-    scope: 'local' | 'global'
+    scope: 'local' | 'global',
+    glossaryKey?: string
   ): string {
+    const labelHtml = glossaryKey ? termLabel(glossaryKey, label) : escapeHtml(label);
     return `
       <div class="cl-slider-row">
         <div class="cl-slider-head">
-          <span class="cl-slider-label">${escapeHtml(label)}</span>
+          <span class="cl-slider-label">${labelHtml}</span>
           <span class="cl-slider-val" data-readout="${key}">${this.formatParamReadout(key, val)}</span>
         </div>
         <input
@@ -1794,13 +2099,15 @@ export class CornerLabApp {
     val: number,
     min: number,
     max: number,
-    step: number
+    step: number,
+    glossaryKey?: string
   ): string {
     const unit = key === 'smoothWindow' ? 'pt' : 'm';
+    const labelHtml = glossaryKey ? termLabel(glossaryKey, label) : escapeHtml(label);
     return `
       <div class="cl-slider-row">
         <div class="cl-slider-head">
-          <span class="cl-slider-label">${escapeHtml(label)}</span>
+          <span class="cl-slider-label">${labelHtml}</span>
           <span class="cl-slider-val" data-algo-readout="${key}">${Math.round(val)} ${unit}</span>
         </div>
         <input
@@ -1819,19 +2126,19 @@ export class CornerLabApp {
   private buildDerivedRiderCells(r: CornerPhysicsResult): string {
     return `
       <div class="cl-derived-cell">
-        <div class="cl-derived-k">総質量 M</div>
+        <div class="cl-derived-k">${termLabel('total_mass', '総質量 M')}</div>
         <div class="cl-derived-v">${fmt(r.totalMassKg, 0)} kg</div>
       </div>
       <div class="cl-derived-cell">
-        <div class="cl-derived-k">合成重心高 h_CG</div>
+        <div class="cl-derived-k">${termLabel('combined_cg', '合成重心高 h_CG')}</div>
         <div class="cl-derived-v">${fmt(r.combinedCgHeightM, 2)} m</div>
       </div>
       <div class="cl-derived-cell">
-        <div class="cl-derived-k">実効Δθ</div>
+        <div class="cl-derived-k">${termLabel('hang_off_eff', '実効Δθ')}</div>
         <div class="cl-derived-v" style="color:var(--accent-lime)">-${fmt(r.hangOffEffectiveDeg, 1)}°</div>
       </div>
       <div class="cl-derived-cell">
-        <div class="cl-derived-k">ストッピー上限</div>
+        <div class="cl-derived-k">${termLabel('stoppie_limit', 'ストッピー上限')}</div>
         <div class="cl-derived-v">${fmt(r.stoppieLimitMs2, 1)} m/s²</div>
       </div>
     `;

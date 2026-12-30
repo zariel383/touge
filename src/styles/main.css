@@ -1983,3 +1983,241 @@ input[type='range'].cl-range::-moz-range-thumb {
     grid-template-columns: 1fr;
   }
 }
+
+/* =========================================================
+   ROUTE EDITOR & MODE BAR EXTENSIONS
+   ========================================================= */
+.cl-map-canvas.is-edit-mode {
+  cursor: default;
+}
+
+.cl-mode-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.cl-mode-seg .cl-tool-btn {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 11px;
+  border-color: transparent;
+  background: transparent;
+}
+
+.cl-mode-seg .cl-tool-btn.cl-tool-btn--active {
+  background: var(--accent-orange-dim);
+  border-color: var(--accent-orange);
+  color: var(--accent-orange);
+}
+
+.cl-tool-btn--danger {
+  background: var(--accent-red-dim);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+.cl-tool-btn--danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.28);
+  border-color: var(--accent-red);
+  color: #fecaca;
+}
+
+.cl-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.cl-edit-vertex,
+.cl-range-handle {
+  background: transparent;
+  border: none;
+}
+
+.cl-edit-vertex > span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: #13151a;
+  border: 2px solid #f4f5f7;
+  box-shadow: 0 0 0 2px rgba(11, 12, 14, 0.72), 0 2px 6px rgba(0, 0, 0, 0.55);
+  cursor: grab;
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+.cl-edit-vertex--endpoint > span {
+  border-color: var(--accent-lime);
+}
+
+.cl-edit-vertex--selected > span {
+  background: var(--accent-orange);
+  border-color: #ffffff;
+  box-shadow: 0 0 0 4px rgba(255, 90, 31, 0.35), 0 3px 10px rgba(0, 0, 0, 0.7);
+}
+
+.cl-range-handle > span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 5px;
+  background: var(--accent-orange);
+  border: 1.5px solid #f4f5f7;
+  color: #0b0c0e;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: move;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+}
+
+/* =========================================================
+   GLOSSARY TERMS & POPOVER (PC Hover / Mobile Tap)
+   ========================================================= */
+.cl-details-header-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.cl-details-header-row .cl-details-summary {
+  flex: 1 1 auto;
+  margin-top: 0;
+}
+
+.cl-term {
+  display: inline;
+  border-bottom: 1px dashed rgba(148, 155, 168, 0.6);
+  cursor: help;
+  transition: color 0.12s ease, border-color 0.12s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.cl-term:hover,
+.cl-term:focus-visible {
+  color: var(--accent-orange);
+  border-bottom-color: var(--accent-orange);
+  outline: none;
+}
+
+.cl-term-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.cl-term-btn:hover,
+.cl-term-btn:focus-visible {
+  border-color: var(--accent-orange);
+  color: var(--accent-orange);
+  background: var(--accent-orange-dim);
+  outline: none;
+}
+
+.cl-glossary-popover {
+  position: fixed;
+  z-index: 1700;
+  width: min(304px, calc(100vw - 20px));
+  padding: 10px 12px;
+  background: #171a22;
+  border: 1px solid var(--accent-orange);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
+  color: var(--text-primary);
+  pointer-events: auto;
+}
+
+.cl-glossary-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.cl-glossary-title {
+  font-family: var(--font-display);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--accent-orange);
+  line-height: 1.3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.cl-glossary-unit {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 4px;
+}
+
+.cl-glossary-close {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.cl-glossary-close:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-elevated);
+}
+
+.cl-glossary-short {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.45;
+  margin-bottom: 4px;
+}
+
+.cl-glossary-detail {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+@media (max-width: 1023px) {
+  .cl-term {
+    padding: 1px 0;
+  }
+  .cl-term-btn {
+    width: 34px;
+    height: 34px;
+  }
+  .cl-mode-seg .cl-tool-btn {
+    height: 30px;
+  }
+}

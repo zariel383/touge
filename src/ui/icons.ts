@@ -32,7 +32,12 @@ export type IconName =
   | 'list'
   | 'database'
   | 'bike'
-  | 'eye';
+  | 'eye'
+  | 'edit'
+  | 'plus'
+  | 'redo'
+  | 'helpCircle'
+  | 'cursor';
 
 const ICON_BODIES: Record<IconName, string> = {
   brandLogo:
@@ -103,6 +108,16 @@ const ICON_BODIES: Record<IconName, string> = {
     '<circle cx="6.2" cy="16.2" r="3.2" /><circle cx="17.8" cy="16.2" r="3.2" /><path d="M6.2 16.2 10 9.5h4.5l3.3 6.7M10 9.5 8.2 7H6.5M12.8 9.5l3.2 1.2 1.8 5.5" />',
   eye:
     '<path d="M2.8 12S6.5 6.5 12 6.5 21.2 12 21.2 12 17.5 17.5 12 17.5 2.8 12 2.8 12z" /><circle cx="12" cy="12" r="2.6" />',
+  edit:
+    '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" /><path d="m13.5 6.5 4 4" />',
+  plus:
+    '<path d="M12 5v14M5 12h14" />',
+  redo:
+    '<path d="M16 7h4v4" /><path d="M20 11a8 8 0 1 0-2.3 5.6L20 17" />',
+  helpCircle:
+    '<circle cx="12" cy="12" r="9" /><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 4" /><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />',
+  cursor:
+    '<path d="m5 3 14 7.2-6.2 1.8L11 18.2 5 3z" />',
 };
 
 export function icon(name: IconName, size = 16, className = ''): string {
