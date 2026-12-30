@@ -101,12 +101,14 @@ export function renderLeanCrossSection(
   const cgScreenY = cy + cgRoadLocalX * sinC + cgRoadLocalY * cosC;
 
   // Bank limit ghost line angle relative to road normal
-  const arcR = 52;
+  const arcR = 50;
   const limitArcEnd = clamp(cantDeg + bankLimitDeg, -15, 84);
   const currentArcEnd = clamp(cantDeg + bikeRoadDeg, -20, 84);
   const limitRadScreen = degToRad(limitArcEnd);
-  const limLineX = cx + 82 * Math.sin(limitRadScreen);
-  const limLineY = cy - 82 * Math.cos(limitRadScreen);
+  const limLineX = cx + 63 * Math.sin(limitRadScreen);
+  const limLineY = cy - 63 * Math.cos(limitRadScreen);
+  const limLabelX = cx + 65 * Math.sin(limitRadScreen) - 18;
+  const limLabelY = cy - 65 * Math.cos(limitRadScreen) - 4;
 
   // Road normal tick
   const normX = cx + 38 * Math.sin(cantRad);
@@ -144,7 +146,7 @@ export function renderLeanCrossSection(
     <path d="${arcPath(cx, cy, arcR, cantDeg, limitArcEnd)}" fill="none" stroke="#2A2F3A" stroke-width="3" />
     <path d="${arcPath(cx, cy, arcR, cantDeg, currentArcEnd)}" fill="none" stroke="${leanColor}" stroke-width="3" stroke-linecap="round" />
     <line x1="${cx}" y1="${cy}" x2="${limLineX.toFixed(1)}" y2="${limLineY.toFixed(1)}" stroke="#F59E0B" stroke-width="0.9" stroke-dasharray="2 2" opacity="0.75" />
-    <text x="${(limLineX + 2).toFixed(1)}" y="${(limLineY - 2).toFixed(1)}" font-family="'JetBrains Mono', monospace" font-size="7.5" fill="#F59E0B">LMT ${fmt(bankLimitDeg, 0)}°</text>
+    <text x="${limLabelX.toFixed(1)}" y="${limLabelY.toFixed(1)}" text-anchor="middle" font-family="'JetBrains Mono', monospace" font-size="7.2" font-weight="600" fill="#F59E0B">LMT ${fmt(bankLimitDeg, 0)}°</text>
 
     <!-- Road normal line -->
     <line x1="${cx}" y1="${cy}" x2="${normX.toFixed(1)}" y2="${normY.toFixed(1)}" stroke="${cantColor}" stroke-width="1" stroke-dasharray="2 2" opacity="0.7" />

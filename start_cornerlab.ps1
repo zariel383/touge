@@ -24,7 +24,7 @@ if (-not (Test-Path (Join-Path $PSScriptRoot "node_modules"))) {
     }
 }
 
-$url = "http://localhost:5173"
+$url = "http://127.0.0.1:5179"
 Write-Host "Starting CornerLab v2 at $url ..." -ForegroundColor Green
 
 Start-Job -ScriptBlock {
@@ -33,4 +33,4 @@ Start-Job -ScriptBlock {
     Start-Process $targetUrl
 } -ArgumentList $url | Out-Null
 
-npm run dev -- --port 5173
+npm run dev -- --host 127.0.0.1 --port 5179 --strictPort

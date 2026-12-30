@@ -108,12 +108,20 @@ button {
   right: var(--dock-w);
   background: var(--bg-canvas);
   overflow: hidden;
+  z-index: 0;
+  isolation: isolate;
 }
 
 .cl-map-canvas {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   background: #0d0f14;
+}
+
+.cl-dark-tiles {
+  filter: invert(0.92) hue-rotate(180deg) brightness(0.84) contrast(1.08) saturate(0.35);
 }
 
 .cl-map-canvas.is-bbox-mode {
@@ -125,14 +133,27 @@ button {
 }
 
 /* =========================================================
-   FLOATING TOP TELEMETRY BAR
+   FLOATING TOP TELEMETRY STACK
    ========================================================= */
-.cl-topbar {
+.cl-top-stack {
   position: absolute;
   top: 10px;
   left: 10px;
   right: 10px;
   z-index: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.cl-top-stack > * {
+  pointer-events: auto;
+}
+
+.cl-topbar {
+  width: 100%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -358,7 +379,9 @@ button {
 
 .cl-basemap-select {
   height: 30px;
+  line-height: 1.2;
   padding: 0 8px;
+  vertical-align: middle;
   background: var(--bg-inset);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -376,11 +399,8 @@ button {
    FLOATING MODE TOOLBARS (BBox / Manual Trace)
    ========================================================= */
 .cl-mode-bar {
-  position: absolute;
-  top: 60px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 880;
+  align-self: center;
+  z-index: 910;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -390,7 +410,7 @@ button {
   border: 1px solid var(--accent-orange);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-float);
-  max-width: calc(100% - 20px);
+  max-width: 100%;
   flex-wrap: wrap;
   justify-content: center;
 }
@@ -525,7 +545,7 @@ button {
   border-left: 1px solid var(--border);
   display: flex;
   flex-direction: column;
-  z-index: 950;
+  z-index: 1000;
   min-width: 0;
 }
 
@@ -1770,10 +1790,14 @@ input[type='range'].cl-range::-moz-range-thumb {
     bottom: 0;
   }
 
-  .cl-topbar {
+  .cl-top-stack {
     top: max(8px, env(safe-area-inset-top));
     left: 8px;
     right: 8px;
+    gap: 5px;
+  }
+
+  .cl-topbar {
     gap: 5px;
     flex-direction: column;
     align-items: stretch;
@@ -1829,10 +1853,14 @@ input[type='range'].cl-range::-moz-range-thumb {
 
   .cl-basemap-select {
     height: 34px;
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    line-height: 1.2;
+    flex-shrink: 0;
   }
 
   .cl-mode-bar {
-    top: 102px;
     padding: 5px 8px;
     gap: 4px;
   }
@@ -1846,7 +1874,7 @@ input[type='range'].cl-range::-moz-range-thumb {
   }
 
   .leaflet-bottom.leaflet-right {
-    bottom: 158px;
+    bottom: 186px;
   }
 
   /* Bottom sheet overrides */
@@ -1856,7 +1884,8 @@ input[type='range'].cl-range::-moz-range-thumb {
     right: 0;
     bottom: 0;
     width: 100%;
-    height: 90dvh;
+    height: calc(100dvh - 114px - env(safe-area-inset-top));
+    max-height: calc(100dvh - 114px - env(safe-area-inset-top));
     border-left: none;
     border-top: 1px solid var(--border-strong);
     border-radius: 12px 12px 0 0;

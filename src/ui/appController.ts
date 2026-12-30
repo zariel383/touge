@@ -200,72 +200,74 @@ export class CornerLabApp {
       <div class="cl-map-stage">
         <div id="cl-map" class="cl-map-canvas"></div>
 
-        <!-- Floating Top Telemetry Bar -->
-        <header class="cl-topbar">
-          <div class="cl-bar-cluster cl-bar-cluster--primary">
-            <div class="cl-brand">
-              <span class="cl-brand-mark">${icon('brandLogo', 15)}</span>
-              <span class="cl-brand-title">CORNERLAB</span>
-              <span class="cl-brand-ver">v2</span>
-            </div>
+        <!-- Floating Top Telemetry Stack (prevents mode bar overlap on wrap) -->
+        <div class="cl-top-stack">
+          <header class="cl-topbar">
+            <div class="cl-bar-cluster cl-bar-cluster--primary">
+              <div class="cl-brand">
+                <span class="cl-brand-mark">${icon('brandLogo', 15)}</span>
+                <span class="cl-brand-title">CORNERLAB</span>
+                <span class="cl-brand-ver">v2</span>
+              </div>
 
-            <div class="cl-search-wrap">
-              <span class="cl-search-icon">${icon('search', 14)}</span>
-              <input
-                id="cl-search-input"
-                class="cl-search-input"
-                type="text"
-                placeholder="地名・峠名・座標 / Maps URL"
-                autocomplete="off"
-                aria-label="地名または座標を検索"
-              />
+              <div class="cl-search-wrap">
+                <span class="cl-search-icon">${icon('search', 14)}</span>
+                <input
+                  id="cl-search-input"
+                  class="cl-search-input"
+                  type="text"
+                  placeholder="地名・峠名・座標 / Maps URL"
+                  autocomplete="off"
+                  aria-label="地名または座標を検索"
+                />
+                <button
+                  id="cl-search-clear"
+                  class="cl-search-clear cl-hidden"
+                  type="button"
+                  aria-label="検索をクリア"
+                >${icon('close', 13)}</button>
+                <div id="cl-search-dropdown" class="cl-search-dropdown cl-hidden" role="listbox"></div>
+              </div>
+
               <button
-                id="cl-search-clear"
-                class="cl-search-clear cl-hidden"
                 type="button"
-                aria-label="検索をクリア"
-              >${icon('close', 13)}</button>
-              <div id="cl-search-dropdown" class="cl-search-dropdown cl-hidden" role="listbox"></div>
+                class="cl-tool-btn cl-tool-btn--icon"
+                data-action="open-modal"
+                title="計算式・前提条件・安全指針"
+                aria-label="計算式・前提条件"
+              >${icon('info', 15)}</button>
             </div>
 
-            <button
-              type="button"
-              class="cl-tool-btn cl-tool-btn--icon"
-              data-action="open-modal"
-              title="計算式・前提条件・安全指針"
-              aria-label="計算式・前提条件"
-            >${icon('info', 15)}</button>
-          </div>
+            <div class="cl-bar-cluster cl-bar-cluster--modes">
+              <button type="button" class="cl-tool-btn cl-tool-btn--primary" data-action="analyze-view">
+                ${icon('target', 14)}<span>範囲解析</span>
+              </button>
+              <button type="button" class="cl-tool-btn" data-action="toggle-bbox" data-mode-btn="bbox">
+                ${icon('boxSelect', 14)}<span>囲み選択</span>
+              </button>
+              <button type="button" class="cl-tool-btn" data-action="toggle-trace" data-mode-btn="trace">
+                ${icon('penTrace', 14)}<span>手動解析</span>
+              </button>
 
-          <div class="cl-bar-cluster cl-bar-cluster--modes">
-            <button type="button" class="cl-tool-btn cl-tool-btn--primary" data-action="analyze-view">
-              ${icon('target', 14)}<span>範囲解析</span>
-            </button>
-            <button type="button" class="cl-tool-btn" data-action="toggle-bbox" data-mode-btn="bbox">
-              ${icon('boxSelect', 14)}<span>囲み選択</span>
-            </button>
-            <button type="button" class="cl-tool-btn" data-action="toggle-trace" data-mode-btn="trace">
-              ${icon('penTrace', 14)}<span>手動解析</span>
-            </button>
+              <select id="cl-basemap-select" class="cl-basemap-select" aria-label="背景地図">
+                <option value="dark" selected>Dark</option>
+                <option value="gsi_pale">地理院 淡色</option>
+                <option value="gsi_photo">航空写真</option>
+                <option value="osm">OSM</option>
+              </select>
 
-            <select id="cl-basemap-select" class="cl-basemap-select" aria-label="背景地図">
-              <option value="dark" selected>Dark</option>
-              <option value="gsi_pale">地理院 淡色</option>
-              <option value="gsi_photo">航空写真</option>
-              <option value="osm">OSM</option>
-            </select>
+              <button type="button" class="cl-tool-btn cl-desktop-only" data-action="jump-preset" data-preset="toyohashi">
+                ${icon('mapPin', 13)}<span>豊橋</span>
+              </button>
+              <button type="button" class="cl-tool-btn cl-desktop-only" data-action="jump-preset" data-preset="okazaki">
+                ${icon('mapPin', 13)}<span>岡崎</span>
+              </button>
+            </div>
+          </header>
 
-            <button type="button" class="cl-tool-btn cl-desktop-only" data-action="jump-preset" data-preset="toyohashi">
-              ${icon('mapPin', 13)}<span>豊橋</span>
-            </button>
-            <button type="button" class="cl-tool-btn cl-desktop-only" data-action="jump-preset" data-preset="okazaki">
-              ${icon('mapPin', 13)}<span>岡崎</span>
-            </button>
-          </div>
-        </header>
-
-        <!-- Mode Toolbar (BBox / Manual Trace) -->
-        <div id="cl-mode-bar" class="cl-mode-bar cl-hidden"></div>
+          <!-- Mode Toolbar (BBox / Manual Trace) flows cleanly below topbar -->
+          <div id="cl-mode-bar" class="cl-mode-bar cl-hidden"></div>
+        </div>
 
         <!-- Bottom-left R Legend & Zoom Readout -->
         <div class="cl-map-legend" aria-label="曲率半径凡例">

@@ -61,11 +61,11 @@ const BASEMAP_CONFIGS: Readonly<Record<BasemapId, BasemapConfig>> = {
     },
   },
   dark: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    url: 'https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png',
     options: {
-      attribution: '&copy; OpenStreetMap &copy; CARTO',
-      subdomains: 'abcd',
-      maxNativeZoom: 20,
+      attribution: '&copy; 国土地理院',
+      className: 'cl-dark-tiles',
+      maxNativeZoom: 18,
       maxZoom: 21,
       minZoom: 5,
     },
