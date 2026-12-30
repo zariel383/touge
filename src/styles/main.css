@@ -2226,3 +2226,68 @@ input[type='range'].cl-range::-moz-range-thumb {
     height: 30px;
   }
 }
+
+/* =========================================================
+   GOOGLE DRIVE SYNC PANEL (LOGS TAB)
+   ========================================================= */
+.cl-drive-section {
+  border-color: rgba(255, 90, 31, 0.35);
+}
+
+.cl-drive-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 10.5px;
+  color: var(--text-secondary);
+  margin-bottom: 6px;
+}
+
+.cl-drive-meta code {
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  font-size: 10px;
+}
+
+.cl-drive-form {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.cl-drive-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 7px 9px;
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-red-dim);
+  border: 1px solid rgba(239, 68, 68, 0.5);
+  color: #fca5a5;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.cl-drive-guide ol {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.cl-drive-guide strong {
+  color: var(--text-primary);
+}
+
+.cl-drive-guide code {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--accent-orange);
+}

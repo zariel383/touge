@@ -292,6 +292,12 @@ export const GLOSSARY: Record<string, GlossaryEntry> = {
     detail:
       '旧版の直線距離（弦長）ではヘアピンで勾配が数倍に暴走していたため、v2 では実弧長で DEM 勾配を算出します。',
   },
+  gdrive_sync: {
+    title: 'Google ドライブ同期',
+    short: 'OAuth 2.0 (drive.file) でマイドライブの専用JSONを双方向マージ同期。',
+    detail:
+      'CornerLab が作成した cornerlab_sync_v2.json のみへアクセスします。保存時刻が新しい方を優先し、削除履歴（トゥームストーン）で端末間の削除を反映します。スマホ利用時は HTTPS 公開URLを推奨します。',
+  },
 };
 
 function escapeAttr(raw: string): string {

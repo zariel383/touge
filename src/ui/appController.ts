@@ -37,6 +37,19 @@ import type {
 } from '../engine/types';
 import { MapController, type BasemapId, type EditSubMode, type MapMode } from '../map/mapController';
 import { enrichCornersWithElevation } from '../services/elevation';
+import {
+  detectDeviceLabel,
+  GoogleDriveSyncClient,
+  isValidGoogleClientId,
+  loadDriveConfig,
+  recordTombstone,
+  saveDriveAutoSync,
+  saveDriveClientId,
+  saveDriveSyncMeta,
+  type DriveConfig,
+  type DriveSyncPayload,
+  type DriveSyncStatus,
+} from '../services/driveSync';
 import { searchPlace, type GeocoderResult } from '../services/geocoder';
 import { fetchOverpassByBounds } from '../services/overpass';
 import {
@@ -136,6 +149,12 @@ export class CornerLabApp {
   private algoLocked = false;
   private algoPinned = false;
   private savedSessions: SavedSession[] = [];
+  private driveClient = new GoogleDriveSyncClient();
+  private driveConfig: DriveConfig = loadDriveConfig();
+  private driveStatus: DriveSyncStatus = 'disconnected';
+  private driveErrorMsg = '';
+  private driveSetupOpen = false;
+  private driveAutoSyncTimer: number | null = null;
 
   // UI state
   private activeTab: SectorTab = 'telemetry';
@@ -214,6 +233,7 @@ export class CornerLabApp {
     }
 
     this.savedSessions = loadSavedSessions();
+    this.driveConfig = loadDriveConfig();
   }
 
   private buildShell(): void {
@@ -486,6 +506,11 @@ export class CornerLabApp {
         this.applyVehiclePreset(target.value);
       } else if (target.dataset.toggleKey) {
         this.handleToggleChange(target as HTMLInputElement);
+      } else if (target.id === 'cl-drive-autosync') {
+        const checked = (target as HTMLInputElement).checked;
+        this.driveConfig.autoSync = checked;
+        saveDriveAutoSync(checked);
+        this.toast(checked ? '自動同期を有効にしました' : '自動同期をオフにしました', 'info');
       } else if (target.dataset.roadFilter) {
         this.handleRoadFilterChange(target as HTMLInputElement);
       } else if (target.id === 'cl-import-file') {
@@ -502,6 +527,13 @@ export class CornerLabApp {
         ev.preventDefault();
         const input = form.querySelector('#cl-session-name-input') as HTMLInputElement | null;
         this.saveCurrentSession(input?.value.trim() ?? '');
+      } else if (form?.id === 'cl-drive-config-form') {
+        ev.preventDefault();
+        const input = form.querySelector('#cl-drive-client-id') as HTMLInputElement | null;
+        const clientId = input?.value.trim() ?? '';
+        this.driveConfig.clientId = clientId;
+        saveDriveClientId(clientId);
+        void this.connectAndSyncDrive();
       }
     });
 
@@ -691,6 +723,7 @@ export class CornerLabApp {
         savePinnedPhysics(this.globalParams, this.physicsLocked);
         this.renderActiveTab();
         this.toast('現在の車両・ライダー設定を規定値として保存しました', 'success');
+        this.scheduleDriveAutoSync();
         break;
       case 'reset-physics':
         this.physicsPinned = false;
@@ -713,6 +746,7 @@ export class CornerLabApp {
         savePinnedAlgo(this.algo, this.algoLocked);
         this.renderActiveTab();
         this.toast('解析設定を規定値として保存しました', 'success');
+        this.scheduleDriveAutoSync();
         break;
       case 'reset-algo':
         this.algoPinned = false;
@@ -769,6 +803,20 @@ export class CornerLabApp {
         fileInput?.click();
         break;
       }
+      case 'drive-sync-now':
+        void this.syncDriveNow(false);
+        break;
+      case 'drive-disconnect':
+        this.driveClient.disconnect();
+        this.driveStatus = 'disconnected';
+        this.driveErrorMsg = '';
+        if (this.activeTab === 'logs') this.renderActiveTab();
+        this.toast('Google ドライブから切断しました', 'info');
+        break;
+      case 'toggle-drive-setup':
+        this.driveSetupOpen = !this.driveSetupOpen;
+        if (this.activeTab === 'logs') this.renderActiveTab();
+        break;
       default:
         break;
     }
@@ -1991,8 +2039,101 @@ export class CornerLabApp {
 
   private renderLogsTab(): void {
     const defaultName = `走行ログ ${new Date().toLocaleDateString('ja-JP')} (${this.corners.length}C)`;
+    const connected = this.driveClient.isConnected();
+    const statusMap: Record<DriveSyncStatus, { label: string; cls: string }> = {
+      disconnected: { label: '未接続', cls: '' },
+      signing_in: { label: '認証中', cls: 'cl-chip--amber' },
+      syncing: { label: '同期中', cls: 'cl-chip--amber' },
+      synced: { label: '同期済み', cls: 'cl-chip--lime' },
+      error: { label: 'エラー', cls: 'cl-chip--red' },
+    };
+    const st = statusMap[this.driveStatus];
+    const lastSyncText = this.driveConfig.lastSyncedAt
+      ? this.driveConfig.lastSyncedAt.slice(0, 16).replace('T', ' ')
+      : '未同期';
+    const isBusy = this.driveStatus === 'signing_in' || this.driveStatus === 'syncing';
+    const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
     this.bodyEl.innerHTML = `
+      <section class="cl-section cl-drive-section">
+        <div class="cl-section-header">
+          <span class="cl-section-title">
+            ${icon('cloud', 14)}
+            <span>${termLabel('gdrive_sync', 'Google ドライブ同期')}</span>
+          </span>
+          <span class="cl-chip ${st.cls}">${st.label}</span>
+        </div>
+
+        <div class="cl-drive-meta">
+          <span>保存先: <code>cornerlab_sync_v2.json</code></span>
+          <span>最終同期: ${escapeHtml(lastSyncText)}</span>
+        </div>
+
+        ${
+          this.driveErrorMsg
+            ? `<div class="cl-drive-error">${icon('warning', 13)}<span>${escapeHtml(this.driveErrorMsg)}</span></div>`
+            : ''
+        }
+
+        ${
+          !connected
+            ? `<form id="cl-drive-config-form" class="cl-drive-form">
+                <label class="cl-slider-label" for="cl-drive-client-id">Google OAuth Web Client ID</label>
+                <div style="display:flex;gap:6px">
+                  <input
+                    id="cl-drive-client-id"
+                    class="cl-input cl-mono"
+                    type="text"
+                    placeholder="xxxx.apps.googleusercontent.com"
+                    value="${escapeHtml(this.driveConfig.clientId)}"
+                    style="flex:1 1 auto;font-size:11px"
+                  />
+                  <button type="submit" class="cl-btn cl-btn--primary" ${isBusy ? 'disabled' : ''}>
+                    ${icon('cloud', 13)}<span>${isBusy ? '接続中' : 'Googleで接続'}</span>
+                  </button>
+                </div>
+              </form>`
+            : `<div class="cl-btn-row" style="margin-top:8px">
+                <button type="button" class="cl-btn cl-btn--primary" data-action="drive-sync-now" ${isBusy ? 'disabled' : ''}>
+                  ${icon('refresh', 13)}<span>${isBusy ? '同期中...' : '今すぐ同期'}</span>
+                </button>
+                <button type="button" class="cl-btn" data-action="drive-disconnect" ${isBusy ? 'disabled' : ''}>
+                  ${icon('logOut', 13)}<span>切断</span>
+                </button>
+              </div>`
+        }
+
+        <label class="cl-toggle-row" style="margin-top:8px">
+          <span>保存・削除・規定変更時に自動同期</span>
+          <input id="cl-drive-autosync" type="checkbox" class="cl-checkbox" ${this.driveConfig.autoSync ? 'checked' : ''} />
+        </label>
+
+        <button
+          type="button"
+          class="cl-details-summary ${this.driveSetupOpen ? 'is-open' : ''}"
+          data-action="toggle-drive-setup"
+        >
+          <span>初回セットアップ手順（PC / スマホ共通）</span>
+          <span class="cl-chevron">${icon('chevronDown', 14)}</span>
+        </button>
+
+        ${
+          this.driveSetupOpen
+            ? `<div class="cl-details-body cl-drive-guide">
+                <ol>
+                  <li>Google Cloud Console で <strong>Google Drive API</strong> を有効化</li>
+                  <li>OAuth 同意画面（外部）でスコープ <code>drive.file</code> と自分のGoogleアカウントをテストユーザー登録</li>
+                  <li>「ウェブ アプリケーション」の OAuth クライアント ID を作成し、承認済みの JavaScript 生成元へ以下を登録:
+                    <div class="cl-formula-block" style="margin-top:4px">${escapeHtml(currentOrigin || 'http://127.0.0.1:5179')}
+https://&lt;ユーザー名&gt;.github.io</div>
+                  </li>
+                  <li>スマホからも使う場合は GitHub Pages（同梱 <code>.github/workflows/deploy-pages.yml</code>）へ HTTPS 公開して開く（LAN IP は Google OAuth 非対応）</li>
+                </ol>
+              </div>`
+            : ''
+        }
+      </section>
+
       <section class="cl-section">
         <div class="cl-section-header">
           <span class="cl-section-title">${icon('save', 14)}<span>現在の解析を保存</span></span>
@@ -2226,6 +2367,7 @@ export class CornerLabApp {
     this.renderTabs();
     this.renderActiveTab();
     this.toast(`セッション「${session.name}」を保存しました`, 'success');
+    this.scheduleDriveAutoSync();
   }
 
   private loadSessionById(id: string): void {
@@ -2266,10 +2408,136 @@ export class CornerLabApp {
     }
     const next = this.savedSessions.filter((s) => s.id !== id);
     this.savedSessions = next;
+    this.driveConfig.tombstones = recordTombstone(this.driveConfig.tombstones, id);
+    saveDriveSyncMeta(
+      this.driveConfig.lastSyncedAt ?? '',
+      this.driveConfig.fileId,
+      this.driveConfig.tombstones
+    );
     persistSavedSessions(next);
     this.renderTabs();
     this.renderActiveTab();
     this.toast('セッションを削除しました', 'info');
+    this.scheduleDriveAutoSync();
+  }
+
+  private buildLocalDrivePayload(): DriveSyncPayload {
+    return {
+      version: 2,
+      updatedAt: new Date().toISOString(),
+      deviceLabel: detectDeviceLabel(),
+      sessions: this.savedSessions,
+      deletedSessions: this.driveConfig.tombstones,
+      pinnedPhysics: this.physicsPinned
+        ? { params: { ...this.globalParams }, locked: this.physicsLocked }
+        : null,
+      pinnedAlgo: this.algoPinned
+        ? { algo: { ...this.algo, roadFilters: [...this.algo.roadFilters] }, locked: this.algoLocked }
+        : null,
+    };
+  }
+
+  private scheduleDriveAutoSync(): void {
+    if (!this.driveConfig.autoSync || !this.driveClient.isConnected()) return;
+    if (this.driveAutoSyncTimer !== null) {
+      window.clearTimeout(this.driveAutoSyncTimer);
+    }
+    this.driveAutoSyncTimer = window.setTimeout(() => {
+      this.driveAutoSyncTimer = null;
+      void this.syncDriveNow(true);
+    }, 1500);
+  }
+
+  private async connectAndSyncDrive(): Promise<void> {
+    const clientId = this.driveConfig.clientId.trim();
+    if (!isValidGoogleClientId(clientId)) {
+      this.driveStatus = 'error';
+      this.driveErrorMsg = '有効な Client ID (*.apps.googleusercontent.com) を入力してください';
+      if (this.activeTab === 'logs') this.renderActiveTab();
+      return;
+    }
+
+    this.driveStatus = 'signing_in';
+    this.driveErrorMsg = '';
+    if (this.activeTab === 'logs') this.renderActiveTab();
+
+    try {
+      await this.driveClient.connect(clientId, '');
+      await this.syncDriveNow(false);
+    } catch (err) {
+      this.driveStatus = 'error';
+      this.driveErrorMsg = err instanceof Error ? err.message : 'Google認証に失敗しました';
+      if (this.activeTab === 'logs') this.renderActiveTab();
+      this.toast(this.driveErrorMsg, 'error');
+    }
+  }
+
+  private async syncDriveNow(silent: boolean): Promise<void> {
+    const clientId = this.driveConfig.clientId.trim();
+    if (!isValidGoogleClientId(clientId)) {
+      this.driveStatus = 'error';
+      this.driveErrorMsg = 'Client ID が未設定です';
+      if (this.activeTab === 'logs') this.renderActiveTab();
+      return;
+    }
+
+    this.driveStatus = 'syncing';
+    this.driveErrorMsg = '';
+    if (this.activeTab === 'logs') this.renderActiveTab();
+
+    try {
+      const { fileId, result } = await this.driveClient.sync(
+        this.buildLocalDrivePayload(),
+        this.driveConfig.fileId,
+        clientId
+      );
+
+      this.savedSessions = result.merged.sessions;
+      persistSavedSessions(this.savedSessions);
+
+      if (result.merged.pinnedPhysics) {
+        this.globalParams = { ...DEFAULT_GLOBAL_PARAMS, ...result.merged.pinnedPhysics.params };
+        this.physicsLocked = result.merged.pinnedPhysics.locked;
+        this.physicsPinned = true;
+        savePinnedPhysics(this.globalParams, this.physicsLocked);
+      }
+      if (result.merged.pinnedAlgo) {
+        this.algo = {
+          ...DEFAULT_ALGO_PARAMS,
+          ...result.merged.pinnedAlgo.algo,
+          roadFilters: [...result.merged.pinnedAlgo.algo.roadFilters],
+        };
+        this.algoLocked = result.merged.pinnedAlgo.locked;
+        this.algoPinned = true;
+        savePinnedAlgo(this.algo, this.algoLocked);
+      }
+
+      const syncedAt = result.merged.updatedAt;
+      this.driveConfig.fileId = fileId;
+      this.driveConfig.lastSyncedAt = syncedAt;
+      this.driveConfig.tombstones = result.merged.deletedSessions;
+      saveDriveSyncMeta(syncedAt, fileId, result.merged.deletedSessions);
+
+      this.driveStatus = 'synced';
+      this.renderHud();
+      this.renderTabs();
+      if (this.activeTab === 'logs') this.renderActiveTab();
+
+      if (!silent) {
+        const diffMsg =
+          result.addedFromRemote > 0 || result.updatedFromRemote > 0 || result.removedByTombstone > 0
+            ? `（追加${result.addedFromRemote} / 更新${result.updatedFromRemote} / 削除反映${result.removedByTombstone}）`
+            : '';
+        this.toast(`Google ドライブ同期完了${diffMsg}`, 'success');
+      }
+    } catch (err) {
+      this.driveStatus = 'error';
+      this.driveErrorMsg = err instanceof Error ? err.message : 'Google ドライブ同期に失敗しました';
+      if (this.activeTab === 'logs') this.renderActiveTab();
+      if (!silent) {
+        this.toast(this.driveErrorMsg, 'error');
+      }
+    }
   }
 
   private exportSessionsJson(): void {

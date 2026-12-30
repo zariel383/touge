@@ -37,7 +37,10 @@ export type IconName =
   | 'plus'
   | 'redo'
   | 'helpCircle'
-  | 'cursor';
+  | 'cursor'
+  | 'cloud'
+  | 'refresh'
+  | 'logOut';
 
 const ICON_BODIES: Record<IconName, string> = {
   brandLogo:
@@ -118,6 +121,12 @@ const ICON_BODIES: Record<IconName, string> = {
     '<circle cx="12" cy="12" r="9" /><path d="M9.4 9.3a2.7 2.7 0 0 1 5.2.9c0 1.8-2.6 2.2-2.6 4" /><circle cx="12" cy="17.2" r="0.8" fill="currentColor" stroke="none" />',
   cursor:
     '<path d="m5 3 14 7.2-6.2 1.8L11 18.2 5 3z" />',
+  cloud:
+    '<path d="M6.5 19h11a4.5 4.5 0 0 0 .9-8.9A6 6 0 0 0 7 8.5 4 4 0 0 0 6.5 19z" />',
+  refresh:
+    '<path d="M20 11a8 8 0 0 0-14.3-4.9L4 8m0-4v4h4M4 13a8 8 0 0 0 14.3 4.9L20 16m0 4v-4h-4" />',
+  logOut:
+    '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9" />',
 };
 
 export function icon(name: IconName, size = 16, className = ''): string {
