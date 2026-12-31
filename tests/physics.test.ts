@@ -8,7 +8,12 @@ import {
   getCornerTactics,
   solveBikeRoadAngleRad,
 } from '../src/engine/physics';
-import { DEFAULT_GLOBAL_PARAMS } from '../src/engine/presets';
+import {
+  DEFAULT_GLOBAL_PARAMS,
+  SURFACE_MU_PRESETS,
+  VEHICLE_PRESETS,
+  VEHICLE_PRESET_ORDER,
+} from '../src/engine/presets';
 import type { CornerPhysicsInput } from '../src/engine/types';
 
 function makeParams(overrides: Partial<CornerPhysicsInput> = {}): CornerPhysicsInput {
@@ -28,14 +33,18 @@ describe('physics engine', () => {
       expect(computeEffectiveRadius(40, 90, 3.5, false)).toBe(40);
     });
 
-    it('increases effective radius when out-in-out is enabled and respects caps', () => {
+    it('increases effective radius using tangent-arc geometry and respects caps', () => {
       const rEff = computeEffectiveRadius(40, 90, 3.5, true);
       expect(rEff).toBeGreaterThan(40);
-      // Expected: dw = 2.7, denom = 1 - cos(45deg) = 0.29289, dw/denom = 9.218
-      expect(rEff).toBeCloseTo(49.218, 2);
+      // Expected: dw = 2.7, denom = 1 - cos(45deg) = 0.292893, geomDelta = dw/denom - 0.5*dw = 7.86838
+      expect(rEff).toBeCloseTo(47.868, 2);
 
-      // 0.45 * R cap on tiny radius
-      expect(computeEffectiveRadius(10, 30, 5.0, true)).toBeCloseTo(14.5, 5);
+      // Tight 90-deg turn is no longer capped at 0.45 * R
+      // dw = 2.7, geomDelta = 7.86838, cap = min(25, max(8.5, 8.1)) = 8.5 -> 17.86838
+      expect(computeEffectiveRadius(10, 90, 3.5, true)).toBeCloseTo(17.868, 2);
+
+      // Small-angle tiny radius uses 3.0 * dw cap (12.6m) instead of 0.45 * R (4.5m)
+      expect(computeEffectiveRadius(10, 30, 5.0, true)).toBeCloseTo(22.6, 5);
 
       // 25m absolute cap on huge radius with small angle
       expect(computeEffectiveRadius(200, 15, 6.0, true)).toBeCloseTo(225, 5);
@@ -287,6 +296,67 @@ describe('physics engine', () => {
       expect(allText).toContain('ブレーキング');
       // Zero emojis check (Extended_Pictographic)
       expect(/\p{Extended_Pictographic}/u.test(allText)).toBe(false);
+    });
+
+    it('appends dry asphalt mu hint without emojis when friction bottlenecks with low mu and high bank margin', () => {
+      const lowMuParams = makeParams({
+        mu: 0.74,
+        bankLimitDeg: 45,
+        applySightCap: false,
+        safetyFactor: 0.75,
+        gradePct: 0,
+        cantDeg: 0,
+      });
+      const lowMuRes = calculateCornerPhysics(25, lowMuParams, 90);
+      expect(lowMuRes.bottleneck).toBe('friction');
+      expect(lowMuRes.bankMarginDeg).toBeGreaterThanOrEqual(15);
+
+      const lowMuTactics = getCornerTactics(lowMuParams, lowMuRes, 'constant', '右');
+      const lowMuText = [lowMuTactics.title, lowMuTactics.tag, lowMuTactics.summary, ...lowMuTactics.points].join('\n');
+      expect(lowMuText).toContain('0.88');
+      expect(lowMuText).toContain('0.95');
+      expect(/\p{Extended_Pictographic}/u.test(lowMuText)).toBe(false);
+
+      const highMuParams = makeParams({
+        mu: 0.88,
+        bankLimitDeg: 45,
+        applySightCap: false,
+        safetyFactor: 0.75,
+      });
+      const highMuRes = calculateCornerPhysics(25, highMuParams, 90);
+      const highMuTactics = getCornerTactics(highMuParams, highMuRes, 'constant', '右');
+      expect(highMuTactics.points.join('\n')).not.toContain('0.88-0.95');
+    });
+
+    it('exposes cub_aa01 vehicle preset and SURFACE_MU_PRESETS with valid physics', () => {
+      expect(VEHICLE_PRESET_ORDER).toContain('cub_aa01');
+      const cub = VEHICLE_PRESETS.cub_aa01;
+      expect(cub).toEqual({
+        presetId: 'cub_aa01',
+        label: 'プレスカブ / スーパーカブ50 (AA01)',
+        bikeWeightKg: 93,
+        bikeCgHeightM: 0.47,
+        seatHeightM: 0.735,
+        wheelbaseM: 1.185,
+        frontWeightRatio: 0.44,
+        rearTireWidthMm: 70,
+        bankLimitDeg: 38,
+        mu: 0.88,
+      });
+
+      const res = calculateCornerPhysics(20, makeParams({ ...cub, applySightCap: false }), 90);
+      expect(Number.isFinite(res.vRefKmh)).toBe(true);
+      expect(res.vRefKmh).toBeGreaterThan(20);
+      expect(res.tireCrownRadiusM).toBeCloseTo((0.48 * 70) / 1000, 6);
+
+      expect(SURFACE_MU_PRESETS.map((p) => p.id)).toEqual([
+        'dry_good',
+        'dry_std',
+        'touge_bias',
+        'rough_sand',
+        'wet',
+      ]);
+      expect(SURFACE_MU_PRESETS.map((p) => p.mu)).toEqual([0.95, 0.88, 0.78, 0.65, 0.55]);
     });
 
     it('maps radii to exact heatmap colors', () => {

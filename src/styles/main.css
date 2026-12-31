@@ -791,11 +791,13 @@ button {
 }
 
 .cl-tab-btn {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 4px;
   height: 38px;
+  padding: 0 4px;
   border: none;
   border-right: 1px solid var(--border);
   border-bottom: 2px solid transparent;
@@ -830,6 +832,30 @@ button {
   border-radius: 3px;
   background: var(--bg-elevated);
   color: var(--text-secondary);
+}
+
+.cl-tab-unsynced {
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 1.25;
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--accent-amber-dim);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--accent-amber);
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .cl-tab-unsynced {
+    position: absolute;
+    top: 2px;
+    right: 2px;
+    font-size: 7px;
+    padding: 0 2px;
+    line-height: 1.15;
+  }
 }
 
 /* Scrollable panel body */
@@ -1176,6 +1202,10 @@ input[type='range'].cl-range::-moz-range-thumb {
   margin-top: 4px;
 }
 
+.cl-preset-pills--5 {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+
 .cl-pill-btn {
   height: 24px;
   border: 1px solid var(--border);
@@ -1185,6 +1215,51 @@ input[type='range'].cl-range::-moz-range-thumb {
   font-family: var(--font-mono);
   font-size: 10.5px;
   font-weight: 600;
+}
+
+.cl-pill-btn--mu {
+  height: auto;
+  min-height: 30px;
+  padding: 3px 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  font-family: var(--font-sans);
+  font-size: 9px;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+.cl-pill-btn--mu > span {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  opacity: 0.9;
+}
+
+.cl-meter-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-amber-dim);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #fde68a;
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.cl-meter-note .cl-icon {
+  color: var(--accent-amber);
+  margin-top: 2px;
+}
+
+.cl-meter-note .cl-term {
+  color: var(--accent-amber);
+  border-bottom-color: rgba(245, 158, 11, 0.55);
 }
 
 .cl-pill-btn:hover {
@@ -1982,6 +2057,10 @@ input[type='range'].cl-range::-moz-range-thumb {
   .cl-field-grid-2 {
     grid-template-columns: 1fr;
   }
+
+  .cl-preset-pills--5 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
 }
 
 /* =========================================================
@@ -2269,6 +2348,35 @@ input[type='range'].cl-range::-moz-range-thumb {
   color: #fca5a5;
   font-size: 11px;
   line-height: 1.4;
+}
+
+.cl-drive-pending {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  padding: 7px 9px;
+  margin-top: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-amber-dim);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: var(--accent-amber);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.cl-drive-pending-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.cl-drive-pending .cl-btn {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 10.5px;
 }
 
 .cl-drive-guide ol {

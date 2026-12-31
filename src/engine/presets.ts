@@ -65,6 +65,18 @@ export const VEHICLE_PRESETS: Record<string, VehicleParams> = {
     bankLimitDeg: 40,
     mu: 0.88,
   },
+  cub_aa01: {
+    presetId: 'cub_aa01',
+    label: 'プレスカブ / スーパーカブ50 (AA01)',
+    bikeWeightKg: 93,
+    bikeCgHeightM: 0.47,
+    seatHeightM: 0.735,
+    wheelbaseM: 1.185,
+    frontWeightRatio: 0.44,
+    rearTireWidthMm: 70,
+    bankLimitDeg: 38,
+    mu: 0.88,
+  },
   wet_touge: {
     presetId: 'wet_touge',
     label: 'ウェット・荒れ峠道',
@@ -79,7 +91,21 @@ export const VEHICLE_PRESETS: Record<string, VehicleParams> = {
   },
 };
 
-export const VEHICLE_PRESET_ORDER = ['mc16', 'mc21', 'modern_ss', 'naked_400', 'wet_touge'] as const;
+export const VEHICLE_PRESET_ORDER = ['mc16', 'mc21', 'modern_ss', 'naked_400', 'cub_aa01', 'wet_touge'] as const;
+
+export interface SurfaceMuPreset {
+  id: string;
+  label: string;
+  mu: number;
+}
+
+export const SURFACE_MU_PRESETS: readonly SurfaceMuPreset[] = [
+  { id: 'dry_good', label: '乾燥良路', mu: 0.95 },
+  { id: 'dry_std', label: '乾燥標準', mu: 0.88 },
+  { id: 'touge_bias', label: '峠・バイアス', mu: 0.78 },
+  { id: 'rough_sand', label: '荒れ・砂', mu: 0.65 },
+  { id: 'wet', label: 'ウェット', mu: 0.55 },
+];
 
 export const DEFAULT_ROAD_SAFETY_PARAMS: RoadAndSafetyParams = {
   cantDeg: 0,

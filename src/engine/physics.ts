@@ -43,9 +43,11 @@ export function computeEffectiveRadius(
   const phiDeg = clamp(totalAngleDeg, 15, 180);
   const phiRad = degToRad(phiDeg);
   const dw = Math.max(0, laneWidthM - 0.8);
+  if (dw <= 0) return centerRadiusM;
   const denom = Math.max(0.05, 1 - Math.cos(phiRad / 2));
-  const deltaR = Math.min(dw / denom, Math.max(0, 0.45 * centerRadiusM), 25);
-  return centerRadiusM + deltaR;
+  const geomDelta = Math.max(0, dw / denom - 0.5 * dw);
+  const cap = Math.min(25, Math.max(0.85 * centerRadiusM, 3.0 * dw));
+  return centerRadiusM + Math.min(geomDelta, cap);
 }
 
 /**
@@ -399,6 +401,17 @@ export function getCornerTactics(
     tag = '摩擦律速';
     title = `${direction}コーナー グリップ円配分重視`;
     points.push(`タイヤ摩擦限界が先に到達します(グリップ使用率 ${result.gripUsagePct.toFixed(0)}%)。バンク中に急な加減速を重ねないでください。`);
+  }
+
+  if (
+    result.vLimKmh > 0 &&
+    result.bottleneck === 'friction' &&
+    params.mu <= 0.78 &&
+    result.bankMarginDeg >= 15
+  ) {
+    points.push(
+      `摩擦設定(μ=${params.mu.toFixed(2)})が律速しており、残余バンク角(${result.bankMarginDeg.toFixed(1)}deg)には十分な余裕があります。乾燥した良質なアスファルト路面の目安は μ 0.88-0.95 です。`,
+    );
   }
 
   // Profile guidance

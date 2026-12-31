@@ -3,6 +3,7 @@ import {
   analyzeWays,
   calcSignedCurvature,
   catmullRomSpline,
+  computeWindowRepresentativeRadius,
   latLngToLocalMeters,
   resamplePolyline,
   smoothPoints,
@@ -261,6 +262,10 @@ describe('geometry engine', () => {
       expect(c.arcSpanM).toBeGreaterThan(c.lengthM * 1.25); // much larger than chord ~50m
       expect(c.totalAngleDeg).toBeGreaterThan(155);
       expect(c.osmAttrs).toEqual(way.osmAttrs);
+      expect(c.rRep).toBeGreaterThanOrEqual(c.rMin);
+      expect(c.rRep).toBeLessThanOrEqual(c.rAvg);
+      expect(c.rRep).toBeGreaterThan(22);
+      expect(c.rRep).toBeLessThan(30);
     });
 
     it('detects known circular arc R=40m within ±5%', () => {
@@ -276,6 +281,82 @@ describe('geometry engine', () => {
       expect(corners[0].direction).toBe('右');
       expect(corners[0].rMin).toBeGreaterThanOrEqual(40 * 0.95);
       expect(corners[0].rMin).toBeLessThanOrEqual(40 * 1.05);
+      expect(corners[0].rRep).toBeGreaterThanOrEqual(corners[0].rMin);
+      expect(corners[0].rRep).toBeLessThanOrEqual(corners[0].rAvg);
+      expect(corners[0].rRep).toBeGreaterThanOrEqual(40 * 0.95);
+      expect(corners[0].rRep).toBeLessThanOrEqual(40 * 1.1);
+    });
+
+    it('keeps rRep safe near 25m on compound decreasing corner (100m -> 25m)', () => {
+      const coords: [number, number][] = [];
+      let x = 0;
+      let y = 0;
+      let heading = Math.PI / 2;
+      const ds = 3;
+      const pushSegment = (radiusM: number, arcDeg: number) => {
+        const len = radiusM === 0 ? arcDeg : (radiusM * arcDeg * Math.PI) / 180;
+        const n = Math.max(2, Math.round(len / ds));
+        const dStep = len / n;
+        const dHeading = radiusM === 0 ? 0 : dStep / radiusM;
+        for (let i = 0; i < n; i++) {
+          coords.push(xyToLatLng(x, y));
+          heading += dHeading;
+          x += dStep * Math.cos(heading);
+          y += dStep * Math.sin(heading);
+        }
+      };
+      pushSegment(0, 45);
+      pushSegment(100, 35);
+      pushSegment(25, 65);
+      pushSegment(0, 45);
+
+      const { corners } = analyzeWays(
+        [{ id: 'compound', name: '複合減少', highway: 'secondary', coords }],
+        { ...DEFAULT_ALGO_PARAMS, resampleStepM: 5, smoothWindow: 3, maxCornerR: 180 },
+      );
+      expect(corners).toHaveLength(1);
+      const c = corners[0];
+      expect(c.profileForward).toBe('decreasing');
+      expect(c.rMin).toBeLessThan(28);
+      expect(c.rRep).toBeGreaterThanOrEqual(c.rMin);
+      expect(c.rRep).toBeLessThanOrEqual(c.rAvg);
+      // Window representative radius stays close to the tight 25m apex rather than averaging out to rAvg
+      expect(c.rRep).toBeLessThan(31);
+      expect(c.rAvg).toBeGreaterThan(c.rRep + 5);
+    });
+
+    it('produces rMin < rRep <= rAvg on a Jinno-Futo-like 90-deg tight corner trace', () => {
+      // Simulates an urban/port 90-degree right turn with slight entry/exit rounding
+      const coords: [number, number][] = [
+        xyToLatLng(0, 0),
+        xyToLatLng(0, 40),
+        xyToLatLng(0, 75),
+        xyToLatLng(2, 87),
+        xyToLatLng(8, 94),
+        xyToLatLng(18, 98),
+        xyToLatLng(55, 98),
+        xyToLatLng(95, 98),
+      ];
+      const { corners } = analyzeWays(
+        [{ id: 'jinno-like', name: '港湾直角', highway: 'unclassified', coords }],
+        DEFAULT_ALGO_PARAMS,
+      );
+      expect(corners.length).toBeGreaterThanOrEqual(1);
+      const c = corners[0];
+      expect(c.rMin).toBeLessThan(c.rRep);
+      expect(c.rRep).toBeLessThanOrEqual(c.rAvg);
+    });
+
+    it('returns Infinity from computeWindowRepresentativeRadius on collinear points', () => {
+      const straight: LocalPoint[] = [
+        { x: 0, y: 0, lat: 0, lng: 0 },
+        { x: 10, y: 0, lat: 0, lng: 0 },
+        { x: 20, y: 0, lat: 0, lng: 0 },
+        { x: 30, y: 0, lat: 0, lng: 0 },
+      ];
+      expect(computeWindowRepresentativeRadius(straight, [0, 10, 20, 30], 0, 3)).toBe(
+        Number.POSITIVE_INFINITY,
+      );
     });
 
     it('flips decreasing <-> opening profiles when way direction is reversed', () => {
@@ -343,7 +424,11 @@ describe('geometry engine', () => {
       expect(result.segments.length).toBeGreaterThan(20);
       for (const c of result.corners) {
         expect(Number.isFinite(c.rMin)).toBe(true);
+        expect(Number.isFinite(c.rAvg)).toBe(true);
+        expect(Number.isFinite(c.rRep)).toBe(true);
         expect(c.rMin).toBeGreaterThan(0);
+        expect(c.rRep).toBeGreaterThanOrEqual(c.rMin);
+        expect(c.rRep).toBeLessThanOrEqual(c.rAvg);
         expect(c.arcSpanM).toBeGreaterThan(0);
       }
     });

@@ -48,6 +48,12 @@ function asPosture(val: unknown): RiderPosture | undefined {
   return undefined;
 }
 
+function toTimestamp(iso: string | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 function getStorage(): Storage | null {
   try {
     if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
@@ -107,7 +113,12 @@ function migratePartialPhysics(raw: unknown): Partial<CornerPhysicsInput> {
   if (rearTireWidthMm !== undefined) out.rearTireWidthMm = rearTireWidthMm;
 
   const bankLimitDeg = asFiniteNumber(raw.bankLimitDeg);
-  if (bankLimitDeg !== undefined) out.bankLimitDeg = bankLimitDeg;
+  const legacyBankLimit = asFiniteNumber(raw.bankLimit);
+  if (bankLimitDeg !== undefined) {
+    out.bankLimitDeg = bankLimitDeg;
+  } else if (legacyBankLimit !== undefined) {
+    out.bankLimitDeg = legacyBankLimit;
+  }
 
   const mu = asFiniteNumber(raw.mu);
   if (mu !== undefined) out.mu = mu;
@@ -134,7 +145,12 @@ function migratePartialPhysics(raw: unknown): Partial<CornerPhysicsInput> {
   if (approachSpeedKmh !== undefined) out.approachSpeedKmh = approachSpeedKmh;
 
   const safetyFactor = asFiniteNumber(raw.safetyFactor);
-  if (safetyFactor !== undefined) out.safetyFactor = safetyFactor;
+  const legacySafety = asFiniteNumber(raw.safety);
+  if (safetyFactor !== undefined) {
+    out.safetyFactor = safetyFactor;
+  } else if (legacySafety !== undefined) {
+    out.safetyFactor = legacySafety;
+  }
 
   if (typeof raw.applySightCap === 'boolean') out.applySightCap = raw.applySightCap;
 
@@ -430,24 +446,70 @@ export function clearPinnedAlgo(): void {
   }
 }
 
-export function loadSavedSessions(): SavedSession[] {
-  const storage = getStorage();
-  if (!storage) return [];
+export interface LoadedSessionsReport {
+  sessions: SavedSession[];
+  migratedFromV1Count: number;
+}
+
+function parseStoredSessions(rawText: string | null): SavedSession[] {
+  if (!rawText) return [];
   try {
-    const v2Text = storage.getItem(STORAGE_KEYS.SAVED_SESSIONS_V2);
-    if (v2Text) {
-      const parsed: unknown = JSON.parse(v2Text);
-      return normalizeImportedBackup(parsed);
-    }
-    const v1Text = storage.getItem(STORAGE_KEYS.LEGACY_SESSIONS_V1);
-    if (v1Text) {
-      const parsed: unknown = JSON.parse(v1Text);
-      return normalizeImportedBackup(parsed);
-    }
-    return [];
+    const parsed: unknown = JSON.parse(rawText);
+    return normalizeImportedBackup(parsed);
   } catch {
     return [];
   }
+}
+
+export function loadSavedSessionsWithReport(): LoadedSessionsReport {
+  const storage = getStorage();
+  if (!storage) return { sessions: [], migratedFromV1Count: 0 };
+
+  let v2Sessions: SavedSession[] = [];
+  let v1Sessions: SavedSession[] = [];
+  try {
+    v2Sessions = parseStoredSessions(storage.getItem(STORAGE_KEYS.SAVED_SESSIONS_V2));
+  } catch {
+    v2Sessions = [];
+  }
+  try {
+    v1Sessions = parseStoredSessions(storage.getItem(STORAGE_KEYS.LEGACY_SESSIONS_V1));
+  } catch {
+    v1Sessions = [];
+  }
+
+  const byId = new Map<string, SavedSession>();
+  for (const session of v2Sessions) {
+    if (!byId.has(session.id)) {
+      byId.set(session.id, session);
+    }
+  }
+
+  let migratedFromV1Count = 0;
+  for (const session of v1Sessions) {
+    if (!byId.has(session.id)) {
+      byId.set(session.id, session);
+      migratedFromV1Count++;
+    }
+  }
+
+  const sessions = [...byId.values()].sort(
+    (a, b) => toTimestamp(b.savedAt) - toTimestamp(a.savedAt)
+  );
+
+  if (migratedFromV1Count > 0) {
+    try {
+      storage.setItem(STORAGE_KEYS.SAVED_SESSIONS_V2, JSON.stringify(sessions));
+    } catch {
+      // Ignore quota/storage errors during auto-migration persist
+    }
+  }
+
+  return { sessions, migratedFromV1Count };
+}
+
+export function loadSavedSessions(): SavedSession[] {
+  return loadSavedSessionsWithReport().sessions;
 }
 
 export function persistSavedSessions(sessions: SavedSession[]): boolean {

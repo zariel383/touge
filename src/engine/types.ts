@@ -117,6 +117,8 @@ export interface DetectedCorner {
   wayName: string;
   highway: string;
   rMin: number;
+  rAvg: number;
+  rRep: number;
   totalAngleDeg: number;
   direction: '左' | '右';
   profileForward: CornerProfile;

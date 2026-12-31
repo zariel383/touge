@@ -10,6 +10,7 @@ export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const DRIVE_STORAGE_KEYS = {
   CLIENT_ID: 'cornerlab_v2_gdrive_client_id',
   AUTO_SYNC: 'cornerlab_v2_gdrive_auto_sync',
+  PENDING_SYNC: 'cornerlab_v2_gdrive_pending_sync',
   LAST_SYNCED_AT: 'cornerlab_v2_gdrive_last_synced_at',
   TOMBSTONES: 'cornerlab_v2_gdrive_tombstones',
   FILE_ID: 'cornerlab_v2_gdrive_file_id',
@@ -44,6 +45,7 @@ export interface DriveSyncPayload {
 export interface DriveConfig {
   clientId: string;
   autoSync: boolean;
+  pendingSync: boolean;
   lastSyncedAt: string | null;
   fileId: string | null;
   tombstones: TombstoneEntry[];
@@ -136,6 +138,7 @@ export function loadDriveConfig(): DriveConfig {
     return {
       clientId: envClientId,
       autoSync: true,
+      pendingSync: false,
       lastSyncedAt: null,
       fileId: null,
       tombstones: [],
@@ -144,6 +147,7 @@ export function loadDriveConfig(): DriveConfig {
 
   let clientId = envClientId;
   let autoSync = true;
+  let pendingSync = false;
   let lastSyncedAt: string | null = null;
   let fileId: string | null = null;
   let tombstones: TombstoneEntry[] = [];
@@ -153,6 +157,7 @@ export function loadDriveConfig(): DriveConfig {
     if (storedId && storedId.trim()) clientId = storedId.trim();
     const storedAuto = storage.getItem(DRIVE_STORAGE_KEYS.AUTO_SYNC);
     if (storedAuto !== null) autoSync = storedAuto === '1';
+    pendingSync = storage.getItem(DRIVE_STORAGE_KEYS.PENDING_SYNC) === '1';
     lastSyncedAt = storage.getItem(DRIVE_STORAGE_KEYS.LAST_SYNCED_AT);
     fileId = storage.getItem(DRIVE_STORAGE_KEYS.FILE_ID);
     const rawTomb = storage.getItem(DRIVE_STORAGE_KEYS.TOMBSTONES);
@@ -163,7 +168,7 @@ export function loadDriveConfig(): DriveConfig {
     // Ignore storage read errors
   }
 
-  return { clientId, autoSync, lastSyncedAt, fileId, tombstones };
+  return { clientId, autoSync, pendingSync, lastSyncedAt, fileId, tombstones };
 }
 
 export function saveDriveClientId(clientId: string): void {
@@ -186,6 +191,16 @@ export function saveDriveAutoSync(enabled: boolean): void {
   if (!storage) return;
   try {
     storage.setItem(DRIVE_STORAGE_KEYS.AUTO_SYNC, enabled ? '1' : '0');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export function saveDrivePendingSync(pending: boolean): void {
+  const storage = getStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(DRIVE_STORAGE_KEYS.PENDING_SYNC, pending ? '1' : '0');
   } catch {
     // Ignore storage errors
   }

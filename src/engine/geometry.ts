@@ -472,6 +472,66 @@ function computeTurnAngleDeg(pts: LocalPoint[], startIdx: number, endIdx: number
   return Math.abs(sumRad) * RAD_TO_DEG;
 }
 
+/**
+ * Computes the minimum arc-averaged turning radius over a sliding window of
+ * windowM meters within [startIdx, endIdx], using half-step arc boundaries so
+ * discrete uniform circular arcs reproduce their exact radius.
+ */
+export function computeWindowRepresentativeRadius(
+  smoothed: LocalPoint[],
+  cumArc: number[],
+  startIdx: number,
+  endIdx: number,
+  windowM = 14,
+): number {
+  const n = smoothed.length;
+  if (n < 3 || endIdx < startIdx) return Number.POSITIVE_INFINITY;
+
+  const sIdx = Math.max(0, startIdx);
+  const eIdx = Math.min(n - 1, endIdx);
+
+  const dTheta = new Array<number>(n).fill(0);
+  for (let i = 1; i < n - 1; i++) {
+    const dx1 = smoothed[i].x - smoothed[i - 1].x;
+    const dy1 = smoothed[i].y - smoothed[i - 1].y;
+    const dx2 = smoothed[i + 1].x - smoothed[i].x;
+    const dy2 = smoothed[i + 1].y - smoothed[i].y;
+    if (Math.hypot(dx1, dy1) < 1e-6 || Math.hypot(dx2, dy2) < 1e-6) continue;
+    const cross = dx1 * dy2 - dy1 * dx2;
+    const dot = dx1 * dx2 + dy1 * dy2;
+    dTheta[i] = Math.atan2(cross, dot);
+  }
+
+  const halfW = Math.max(0, windowM / 2);
+  let maxAvgAbsK = 0;
+
+  for (let i = sIdx; i <= eIdx; i++) {
+    let lo = i;
+    while (lo > sIdx && cumArc[i] - cumArc[lo] < halfW) {
+      lo--;
+    }
+    let hi = i;
+    while (hi < eIdx && cumArc[hi] - cumArc[i] < halfW) {
+      hi++;
+    }
+
+    const sStart = lo > 0 ? 0.5 * (cumArc[lo - 1] + cumArc[lo]) : cumArc[0];
+    const sEnd = hi < n - 1 ? 0.5 * (cumArc[hi] + cumArc[hi + 1]) : cumArc[n - 1];
+    const span = Math.max(1e-3, sEnd - sStart);
+
+    let sumTheta = 0;
+    for (let j = lo; j <= hi; j++) {
+      sumTheta += dTheta[j];
+    }
+    const avgAbsK = Math.abs(sumTheta) / span;
+    if (avgAbsK > maxAvgAbsK) {
+      maxAvgAbsK = avgAbsK;
+    }
+  }
+
+  return maxAvgAbsK > 1e-6 ? 1 / maxAvgAbsK : Number.POSITIVE_INFINITY;
+}
+
 interface IndexCluster {
   startIdx: number;
   endIdx: number;
@@ -622,6 +682,10 @@ export function analyzeWays(
       if (maxAbsK < 1e-6) continue;
 
       const rMin = 1 / maxAbsK;
+      const rAvg = arcSpanM / Math.max(0.05, totalAngleDeg * DEG_TO_RAD);
+      const rWindowRaw = computeWindowRepresentativeRadius(smoothed, cumArc, startIdx, endIdx, 14);
+      const rWindow = Number.isFinite(rWindowRaw) ? rWindowRaw : rAvg;
+      const rRep = Math.max(rMin, Math.min(rAvg, rWindow));
       const direction: '左' | '右' = kArr[apexIdx] >= 0 ? '左' : '右';
       const { profileForward, profileReverse } = classifyProfiles(kArr, startIdx, endIdx);
       const chordLengthM = Math.hypot(
@@ -635,6 +699,8 @@ export function analyzeWays(
         wayName: way.name,
         highway: way.highway,
         rMin,
+        rAvg,
+        rRep,
         totalAngleDeg,
         direction,
         profileForward,

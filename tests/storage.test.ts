@@ -1,10 +1,39 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_GLOBAL_PARAMS } from '../src/engine/presets';
 import type { SavedSession } from '../src/engine/types';
 import { decodeGsiElevation } from '../src/services/elevation';
 import { parseCoordinateOrGoogleMapsUrl } from '../src/services/geocoder';
 import { parseOsmAttributes } from '../src/services/overpass';
-import { normalizeImportedBackup } from '../src/services/storage';
+import {
+  STORAGE_KEYS,
+  loadSavedSessions,
+  loadSavedSessionsWithReport,
+  normalizeImportedBackup,
+} from '../src/services/storage';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
 
 describe('storage migration & backup normalization', () => {
   it('migrates v1 backup with hangOff degrees, fills defaults, and migrates overrides', () => {
@@ -150,6 +179,214 @@ describe('storage migration & backup normalization', () => {
     expect(normalizeImportedBackup('invalid')).toEqual([]);
     expect(normalizeImportedBackup({ foo: 'bar' })).toEqual([]);
     expect(normalizeImportedBackup([{ id: 'no-ways' }])).toEqual([]);
+  });
+
+  it('migrates legacy v1 bankLimit and safety fields without overriding v2 names', () => {
+    const legacy = normalizeImportedBackup([
+      {
+        id: 'legacy-fields',
+        name: '裏蔵王旧パラメータ',
+        savedAt: '2026-02-01T00:00:00.000Z',
+        globalParams: {
+          bankLimit: 37,
+          safety: 0.72,
+        },
+        rawWays: [
+          {
+            id: 1,
+            name: '県道',
+            highway: 'secondary',
+            coords: [
+              [38.12, 140.44],
+              [38.13, 140.45],
+            ],
+          },
+        ],
+        overridesMap: {
+          0: {
+            bankLimit: 32,
+            safety: 0.65,
+          },
+          1: {
+            bankLimitDeg: 42,
+            bankLimit: 30,
+            safetyFactor: 0.85,
+            safety: 0.6,
+          },
+        },
+      },
+    ]);
+
+    expect(legacy).toHaveLength(1);
+    expect(legacy[0].globalParams.bankLimitDeg).toBe(37);
+    expect(legacy[0].globalParams.safetyFactor).toBe(0.72);
+    expect(legacy[0].overridesMap[0]).toEqual({
+      bankLimitDeg: 32,
+      safetyFactor: 0.65,
+    });
+    expect(legacy[0].overridesMap[1]).toEqual({
+      bankLimitDeg: 42,
+      safetyFactor: 0.85,
+    });
+  });
+});
+
+describe('loadSavedSessionsWithReport v1->v2 merge', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const makeWay = (id: number) => ({
+    id,
+    name: `way-${id}`,
+    highway: 'secondary',
+    coords: [
+      [38.12, 140.44] as [number, number],
+      [38.13, 140.45] as [number, number],
+    ],
+  });
+
+  it('auto-merges v1 裏蔵王 when v2 is an empty array string "[]" and preserves v1 key', () => {
+    const storage = createMemoryStorage();
+    const v1Payload = [
+      {
+        id: 'ura-zao-1',
+        name: '裏蔵王',
+        savedAt: '2026-03-10T09:00:00.000Z',
+        globalParams: { bankLimit: 39, safety: 0.75, mu: 0.8 },
+        rawWays: [makeWay(1)],
+      },
+    ];
+    storage.setItem(STORAGE_KEYS.SAVED_SESSIONS_V2, '[]');
+    storage.setItem(STORAGE_KEYS.LEGACY_SESSIONS_V1, JSON.stringify(v1Payload));
+    vi.stubGlobal('localStorage', storage);
+
+    const first = loadSavedSessionsWithReport();
+    expect(first.migratedFromV1Count).toBe(1);
+    expect(first.sessions).toHaveLength(1);
+    expect(first.sessions[0].name).toBe('裏蔵王');
+    expect(first.sessions[0].version).toBe(2);
+    expect(first.sessions[0].globalParams.bankLimitDeg).toBe(39);
+    expect(first.sessions[0].globalParams.safetyFactor).toBe(0.75);
+
+    // Persisted into v2 and v1 is NOT deleted
+    const persistedV2 = JSON.parse(storage.getItem(STORAGE_KEYS.SAVED_SESSIONS_V2) ?? '[]');
+    expect(persistedV2).toHaveLength(1);
+    expect(persistedV2[0].id).toBe('ura-zao-1');
+    expect(storage.getItem(STORAGE_KEYS.LEGACY_SESSIONS_V1)).not.toBeNull();
+
+    // Subsequent load is idempotent (0 newly migrated)
+    const second = loadSavedSessionsWithReport();
+    expect(second.migratedFromV1Count).toBe(0);
+    expect(second.sessions).toHaveLength(1);
+    expect(loadSavedSessions()).toEqual(second.sessions);
+  });
+
+  it('keeps v2 on duplicate id, appends v1-only sessions, and sorts newest savedAt first', () => {
+    const storage = createMemoryStorage();
+    const v2Sessions: SavedSession[] = [
+      {
+        version: 2,
+        id: 'shared-id',
+        name: 'V2 Winner',
+        savedAt: '2026-04-01T10:00:00.000Z',
+        sourceType: 'overpass',
+        wayCount: 1,
+        cornerCount: 2,
+        mapCenter: [34.91, 137.29],
+        mapZoom: 15,
+        globalParams: { ...DEFAULT_GLOBAL_PARAMS, mu: 0.9 },
+        algo: { resampleStepM: 8, smoothWindow: 5, maxCornerR: 150, roadFilters: ['secondary'] },
+        rawWays: [makeWay(1)],
+        overridesMap: {},
+      },
+      {
+        version: 2,
+        id: 'v2-older',
+        name: 'V2 Older',
+        savedAt: '2026-01-01T00:00:00.000Z',
+        sourceType: 'overpass',
+        wayCount: 1,
+        cornerCount: 1,
+        mapCenter: [34.91, 137.29],
+        mapZoom: 15,
+        globalParams: { ...DEFAULT_GLOBAL_PARAMS },
+        algo: { resampleStepM: 8, smoothWindow: 5, maxCornerR: 150, roadFilters: ['secondary'] },
+        rawWays: [makeWay(2)],
+        overridesMap: {},
+      },
+    ];
+    const v1Sessions = [
+      {
+        id: 'shared-id',
+        name: 'V1 Stale Duplicate',
+        savedAt: '2026-05-01T00:00:00.000Z',
+        globalParams: { mu: 0.5 },
+        rawWays: [makeWay(1)],
+      },
+      {
+        id: 'v1-only-mid',
+        name: '裏蔵王 (V1)',
+        savedAt: '2026-03-01T00:00:00.000Z',
+        globalParams: { bankLimit: 36, safety: 0.7 },
+        rawWays: [makeWay(3)],
+      },
+      {
+        id: 'v1-only-mid',
+        name: '裏蔵王 Duplicate In V1',
+        savedAt: '2026-03-02T00:00:00.000Z',
+        globalParams: { bankLimit: 35 },
+        rawWays: [makeWay(4)],
+      },
+    ];
+
+    storage.setItem(STORAGE_KEYS.SAVED_SESSIONS_V2, JSON.stringify(v2Sessions));
+    storage.setItem(STORAGE_KEYS.LEGACY_SESSIONS_V1, JSON.stringify(v1Sessions));
+    vi.stubGlobal('localStorage', storage);
+
+    const report = loadSavedSessionsWithReport();
+    expect(report.migratedFromV1Count).toBe(1);
+    expect(report.sessions.map((s) => s.id)).toEqual(['shared-id', 'v1-only-mid', 'v2-older']);
+    expect(report.sessions[0].name).toBe('V2 Winner');
+    expect(report.sessions[0].globalParams.mu).toBe(0.9);
+    expect(report.sessions[1].name).toBe('裏蔵王 (V1)');
+    expect(report.sessions[1].globalParams.bankLimitDeg).toBe(36);
+    expect(report.sessions[1].globalParams.safetyFactor).toBe(0.7);
+    expect(storage.getItem(STORAGE_KEYS.LEGACY_SESSIONS_V1)).not.toBeNull();
+    expect(loadSavedSessions()).toEqual(report.sessions);
+  });
+
+  it('recovers v1 sessions even if v2 JSON is corrupted', () => {
+    const storage = createMemoryStorage();
+    storage.setItem(STORAGE_KEYS.SAVED_SESSIONS_V2, '{corrupted-json');
+    storage.setItem(
+      STORAGE_KEYS.LEGACY_SESSIONS_V1,
+      JSON.stringify([
+        {
+          id: 'v1-rescue',
+          name: '救出セッション',
+          savedAt: '2026-02-15T12:00:00.000Z',
+          rawWays: [makeWay(9)],
+        },
+      ])
+    );
+    vi.stubGlobal('localStorage', storage);
+
+    const report = loadSavedSessionsWithReport();
+    expect(report.migratedFromV1Count).toBe(1);
+    expect(report.sessions).toHaveLength(1);
+    expect(report.sessions[0].id).toBe('v1-rescue');
+    expect(JSON.parse(storage.getItem(STORAGE_KEYS.SAVED_SESSIONS_V2) ?? '[]')).toHaveLength(1);
+  });
+
+  it('returns empty report when storage is unavailable or empty', () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    expect(loadSavedSessionsWithReport()).toEqual({ sessions: [], migratedFromV1Count: 0 });
+    expect(loadSavedSessions()).toEqual([]);
+
+    vi.stubGlobal('localStorage', undefined);
+    expect(loadSavedSessionsWithReport()).toEqual({ sessions: [], migratedFromV1Count: 0 });
   });
 });
 

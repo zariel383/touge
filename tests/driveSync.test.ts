@@ -1,17 +1,44 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_ALGO_PARAMS, DEFAULT_GLOBAL_PARAMS, SAMPLE_WINDING_WAY } from '../src/engine/presets';
 import type { SavedSession } from '../src/engine/types';
 import {
+  DRIVE_STORAGE_KEYS,
   buildDriveMultipartBody,
   downloadDriveSyncFile,
   findDriveSyncFileId,
   isValidGoogleClientId,
+  loadDriveConfig,
   mergeSyncPayloads,
   parseSyncPayload,
   recordTombstone,
+  saveDrivePendingSync,
   uploadDriveSyncFile,
   type DriveSyncPayload,
 } from '../src/services/driveSync';
+
+function createMemoryStorage(): Storage {
+  const store = new Map<string, string>();
+  return {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return [...store.keys()][index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+}
 
 function makeSession(id: string, name: string, savedAt: string): SavedSession {
   return {
@@ -146,5 +173,38 @@ describe('driveSync', () => {
     const savedId = await uploadDriveSyncFile('tok', payload, 'file-123', mockFetch);
     expect(savedId).toBe('file-123');
     expect(mockFetch).toHaveBeenCalledTimes(3);
+  });
+
+  describe('pendingSync persistence', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('uses expected storage key and defaults pendingSync to false', () => {
+      expect(DRIVE_STORAGE_KEYS.PENDING_SYNC).toBe('cornerlab_v2_gdrive_pending_sync');
+
+      const storage = createMemoryStorage();
+      vi.stubGlobal('localStorage', storage);
+      expect(loadDriveConfig().pendingSync).toBe(false);
+
+      vi.stubGlobal('localStorage', undefined);
+      expect(loadDriveConfig().pendingSync).toBe(false);
+    });
+
+    it('persists and loads pendingSync true/false as "1"/"0"', () => {
+      const storage = createMemoryStorage();
+      vi.stubGlobal('localStorage', storage);
+
+      saveDrivePendingSync(true);
+      expect(storage.getItem(DRIVE_STORAGE_KEYS.PENDING_SYNC)).toBe('1');
+      expect(loadDriveConfig().pendingSync).toBe(true);
+
+      saveDrivePendingSync(false);
+      expect(storage.getItem(DRIVE_STORAGE_KEYS.PENDING_SYNC)).toBe('0');
+      expect(loadDriveConfig().pendingSync).toBe(false);
+
+      storage.setItem(DRIVE_STORAGE_KEYS.PENDING_SYNC, 'unexpected');
+      expect(loadDriveConfig().pendingSync).toBe(false);
+    });
   });
 });

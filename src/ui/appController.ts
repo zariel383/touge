@@ -3,6 +3,7 @@ import {
   DEFAULT_GLOBAL_PARAMS,
   LOCATION_PRESETS,
   SAMPLE_WINDING_WAY,
+  SURFACE_MU_PRESETS,
   VEHICLE_PRESET_ORDER,
   VEHICLE_PRESETS,
 } from '../engine/presets';
@@ -45,6 +46,7 @@ import {
   recordTombstone,
   saveDriveAutoSync,
   saveDriveClientId,
+  saveDrivePendingSync,
   saveDriveSyncMeta,
   type DriveConfig,
   type DriveSyncPayload,
@@ -58,7 +60,7 @@ import {
   copyTextToClipboard,
   loadPinnedAlgo,
   loadPinnedPhysics,
-  loadSavedSessions,
+  loadSavedSessionsWithReport,
   normalizeImportedBackup,
   persistSavedSessions,
   savePinnedAlgo,
@@ -149,6 +151,7 @@ export class CornerLabApp {
   private algoLocked = false;
   private algoPinned = false;
   private savedSessions: SavedSession[] = [];
+  private migratedFromV1Count = 0;
   private driveClient = new GoogleDriveSyncClient();
   private driveConfig: DriveConfig = loadDriveConfig();
   private driveStatus: DriveSyncStatus = 'disconnected';
@@ -211,6 +214,9 @@ export class CornerLabApp {
     this.loadSampleData(true);
     this.renderModeBar();
     this.renderAll();
+    if (this.migratedFromV1Count > 0) {
+      this.toast(`旧v1データから ${this.migratedFromV1Count} 件のセッションを自動統合しました`, 'success');
+    }
   }
 
   private restorePersistedState(): void {
@@ -232,8 +238,14 @@ export class CornerLabApp {
       this.algoPinned = true;
     }
 
-    this.savedSessions = loadSavedSessions();
     this.driveConfig = loadDriveConfig();
+    const sessionReport = loadSavedSessionsWithReport();
+    this.savedSessions = sessionReport.sessions;
+    this.migratedFromV1Count = sessionReport.migratedFromV1Count;
+    if (this.migratedFromV1Count > 0 && this.driveConfig.clientId) {
+      this.driveConfig.pendingSync = true;
+      saveDrivePendingSync(true);
+    }
   }
 
   private buildShell(): void {
@@ -721,9 +733,10 @@ export class CornerLabApp {
       case 'pin-physics':
         this.physicsPinned = true;
         savePinnedPhysics(this.globalParams, this.physicsLocked);
+        this.handleLocalSyncMutation(false);
+        this.renderTabs();
         this.renderActiveTab();
         this.toast('現在の車両・ライダー設定を規定値として保存しました', 'success');
-        this.scheduleDriveAutoSync();
         break;
       case 'reset-physics':
         this.physicsPinned = false;
@@ -744,9 +757,10 @@ export class CornerLabApp {
       case 'pin-algo':
         this.algoPinned = true;
         savePinnedAlgo(this.algo, this.algoLocked);
+        this.handleLocalSyncMutation(false);
+        this.renderTabs();
         this.renderActiveTab();
         this.toast('解析設定を規定値として保存しました', 'success');
-        this.scheduleDriveAutoSync();
         break;
       case 'reset-algo':
         this.algoPinned = false;
@@ -772,6 +786,15 @@ export class CornerLabApp {
         if (Number.isFinite(val)) {
           this.updateActiveParam('hangOffCm', val, true);
           this.renderActiveTab();
+        }
+        break;
+      }
+      case 'set-mu-preset': {
+        const val = Number(el.dataset.value);
+        if (Number.isFinite(val)) {
+          this.updateActiveParam('mu', val, false);
+          this.syncSliderElement('mu', val);
+          this.syncMuPresetPills(val);
         }
         break;
       }
@@ -806,10 +829,14 @@ export class CornerLabApp {
       case 'drive-sync-now':
         void this.syncDriveNow(false);
         break;
+      case 'drive-reconnect-sync':
+        void this.connectAndSyncDrive();
+        break;
       case 'drive-disconnect':
         this.driveClient.disconnect();
         this.driveStatus = 'disconnected';
         this.driveErrorMsg = '';
+        this.renderTabs();
         if (this.activeTab === 'logs') this.renderActiveTab();
         this.toast('Google ドライブから切断しました', 'info');
         break;
@@ -1310,7 +1337,7 @@ export class CornerLabApp {
     result: CornerPhysicsResult;
   } {
     const params = this.getEffectiveParams(corner);
-    const result = calculateCornerPhysics(corner.rMin, params, corner.totalAngleDeg);
+    const result = calculateCornerPhysics(corner.rRep, params, corner.totalAngleDeg);
     return { params, result };
   }
 
@@ -1378,6 +1405,16 @@ export class CornerLabApp {
     if (readout) {
       readout.textContent = this.formatParamReadout(key, raw);
     }
+    if (key === 'mu') {
+      this.syncMuPresetPills(raw);
+    }
+  }
+
+  private syncMuPresetPills(val: number): void {
+    this.bodyEl.querySelectorAll('[data-action="set-mu-preset"]').forEach((btn) => {
+      const bVal = Number((btn as HTMLElement).dataset.value);
+      btn.classList.toggle('is-active', Number.isFinite(bVal) && Math.abs(bVal - val) < 0.005);
+    });
   }
 
   private handleToggleChange(el: HTMLInputElement): void {
@@ -1527,7 +1564,7 @@ export class CornerLabApp {
     }
 
     const { params, result } = this.computeCornerResult(corner);
-    const displayR = this.showCenterRadius ? result.centerlineRadiusM : result.effectiveRadiusM;
+    const displayR = this.showCenterRadius ? corner.rRep : result.effectiveRadiusM;
     const rColor = getColorForRadius(corner.rMin);
     const dir = this.getActiveDirection(corner);
     const prof = this.getActiveProfile(corner);
@@ -1581,8 +1618,8 @@ export class CornerLabApp {
       <div class="cl-hud-metrics">
         <div class="cl-metric-cell">
           <div class="cl-metric-label">
-            <span>${termLabel(this.showCenterRadius ? 'r_ctr' : 'r_eff', this.showCenterRadius ? 'R_ctr' : 'R_eff')}</span>
-            <button type="button" class="cl-r-toggle" data-action="toggle-r-mode" title="中心線R / 有効R切替">
+            <span>${termLabel(this.showCenterRadius ? 'r_rep' : 'r_eff', this.showCenterRadius ? 'R_rep' : 'R_eff')}</span>
+            <button type="button" class="cl-r-toggle" data-action="toggle-r-mode" title="代表R / 有効R切替">
               ${this.showCenterRadius ? 'CTR' : 'EFF'}
             </button>
           </div>
@@ -1623,11 +1660,12 @@ export class CornerLabApp {
   }
 
   private renderTabs(): void {
-    const tabs: { id: SectorTab; label: string; iconName: Parameters<typeof icon>[0]; count?: number }[] = [
+    const showUnsynced = this.driveConfig.pendingSync && !this.driveClient.isConnected();
+    const tabs: { id: SectorTab; label: string; iconName: Parameters<typeof icon>[0]; count?: number; unsynced?: boolean }[] = [
       { id: 'telemetry', label: 'TELEMETRY', iconName: 'gauge' },
       { id: 'corners', label: 'CORNERS', iconName: 'list', count: this.corners.length },
       { id: 'setup', label: 'SETUP', iconName: 'sliders' },
-      { id: 'logs', label: 'LOGS', iconName: 'database', count: this.savedSessions.length },
+      { id: 'logs', label: 'LOGS', iconName: 'database', count: this.savedSessions.length, unsynced: showUnsynced },
     ];
 
     this.tabsEl.innerHTML = tabs
@@ -1642,6 +1680,7 @@ export class CornerLabApp {
           ${icon(t.iconName, 13)}
           <span>${t.label}</span>
           ${t.count !== undefined ? `<span class="cl-tab-count">${t.count}</span>` : ''}
+          ${t.unsynced ? `<span class="cl-tab-unsynced">未同期</span>` : ''}
         </button>
       `
       )
@@ -1704,7 +1743,10 @@ export class CornerLabApp {
         <div class="cl-chip-row">
           <span class="cl-chip">${termLabel('arc_span', `弧長 ${fmt(corner.arcSpanM, 0)}m`)}</span>
           <span class="cl-chip">${termLabel('dem', `${elevText} ${demBadge}`.trim())}</span>
-          <span class="cl-chip">R_ctr ${fmt(result.centerlineRadiusM, 1)}m / R_eff ${fmt(result.effectiveRadiusM, 1)}m</span>
+          <span class="cl-chip">${termLabel('r_min', `R_min ${fmt(corner.rMin, 1)}m`)}</span>
+          <span class="cl-chip">${termLabel('r_rep', `R_rep ${fmt(corner.rRep, 1)}m`)}</span>
+          <span class="cl-chip">${termLabel('r_avg', `R_avg ${fmt(corner.rAvg, 1)}m`)}</span>
+          <span class="cl-chip">${termLabel('r_eff', `R_eff ${fmt(result.effectiveRadiusM, 1)}m`)}</span>
           ${osmChips.map((c) => `<span class="cl-chip cl-chip--orange">${escapeHtml(c)}</span>`).join('')}
         </div>
       </section>
@@ -1755,6 +1797,12 @@ export class CornerLabApp {
           </div>
 
           ${this.sliderRow('mu', '路面摩擦係数 mu', params.mu, 0.35, 1.15, 0.01, 'local', 'mu')}
+          <div class="cl-preset-pills cl-preset-pills--5" style="margin-top:-4px">
+            ${SURFACE_MU_PRESETS.map(
+              (p) =>
+                `<button type="button" class="cl-pill-btn cl-pill-btn--mu ${Math.abs(params.mu - p.mu) < 0.005 ? 'is-active' : ''}" data-action="set-mu-preset" data-value="${p.mu}" title="${escapeHtml(p.label)} (μ=${p.mu.toFixed(2)})">${escapeHtml(p.label)}<span>${p.mu.toFixed(2)}</span></button>`
+            ).join('')}
+          </div>
           ${this.sliderRow('sightDistanceM', '見通し距離', params.sightDistanceM, 10, 150, 1, 'local', 'sight_distance')}
           ${this.sliderRow('laneWidthM', '車線幅', params.laneWidthM, 1.8, 4.5, 0.1, 'local', 'lane_width')}
           ${this.sliderRow('safetyFactor', '安全係数', params.safetyFactor, 0.5, 0.95, 0.01, 'local', 'safety_factor')}
@@ -1763,6 +1811,10 @@ export class CornerLabApp {
             <span>${termLabel('out_in_out', 'アウト・イン・アウト有効R補正を使用')}</span>
             <input type="checkbox" class="cl-checkbox" data-toggle-key="useOutInOutLine" data-scope="local" aria-label="アウト・イン・アウト有効R補正を使用" ${params.useOutInOutLine ? 'checked' : ''} />
           </div>
+        </div>
+        <div class="cl-meter-note">
+          ${icon('info', 12)}
+          <span>算出速度は実測GPS真値相当です。機械式メーターの${termLabel('meter_error', '速度計誤差')}により実車の速度表示は +5〜12% 高めに出ます。</span>
         </div>
       </section>
 
@@ -1882,7 +1934,7 @@ export class CornerLabApp {
 
   private renderSetupTab(): void {
     const corner = this.getSelectedCorner();
-    const previewR = corner?.rMin ?? 45;
+    const previewR = corner?.rRep ?? 45;
     const previewAngle = corner?.totalAngleDeg ?? 60;
     const derived = calculateCornerPhysics(previewR, this.globalParams, previewAngle);
 
@@ -1967,12 +2019,12 @@ export class CornerLabApp {
           this.vehicleDetailOpen
             ? `<div class="cl-details-body">
                 <div class="cl-field-grid-2">
-                  ${this.sliderRow('bikeWeightKg', '車重', this.globalParams.bikeWeightKg, 110, 320, 1, 'global', 'bike_weight')}
+                  ${this.sliderRow('bikeWeightKg', '車重', this.globalParams.bikeWeightKg, 70, 320, 1, 'global', 'bike_weight')}
                   ${this.sliderRow('bikeCgHeightM', '車両重心高', this.globalParams.bikeCgHeightM, 0.4, 0.72, 0.01, 'global', 'bike_cg_height')}
                   ${this.sliderRow('seatHeightM', 'シート高', this.globalParams.seatHeightM, 0.68, 0.92, 0.005, 'global', 'seat_height')}
-                  ${this.sliderRow('wheelbaseM', 'ホイールベース', this.globalParams.wheelbaseM, 1.25, 1.65, 0.005, 'global', 'wheelbase')}
+                  ${this.sliderRow('wheelbaseM', 'ホイールベース', this.globalParams.wheelbaseM, 1.1, 1.65, 0.005, 'global', 'wheelbase')}
                   ${this.sliderRow('frontWeightRatio', '前軸荷重比', this.globalParams.frontWeightRatio, 0.4, 0.58, 0.01, 'global', 'front_weight_ratio')}
-                  ${this.sliderRow('rearTireWidthMm', 'リアタイヤ幅', this.globalParams.rearTireWidthMm, 110, 210, 10, 'global', 'rear_tire_width')}
+                  ${this.sliderRow('rearTireWidthMm', 'リアタイヤ幅', this.globalParams.rearTireWidthMm, 60, 210, 5, 'global', 'rear_tire_width')}
                   ${this.sliderRow('bankLimitDeg', 'バンク限界角', this.globalParams.bankLimitDeg, 22, 58, 1, 'global', 'bank_limit')}
                   ${this.sliderRow('approachSpeedKmh', '進入速度', this.globalParams.approachSpeedKmh, 30, 160, 5, 'global', 'approach_speed')}
                   ${this.sliderRow('reactionTimeSec', '反応時間', this.globalParams.reactionTimeSec, 0.3, 1.5, 0.05, 'global', 'reaction_time')}
@@ -2040,8 +2092,9 @@ export class CornerLabApp {
   private renderLogsTab(): void {
     const defaultName = `走行ログ ${new Date().toLocaleDateString('ja-JP')} (${this.corners.length}C)`;
     const connected = this.driveClient.isConnected();
+    const hasUnsynced = this.driveConfig.pendingSync && !connected;
     const statusMap: Record<DriveSyncStatus, { label: string; cls: string }> = {
-      disconnected: { label: '未接続', cls: '' },
+      disconnected: hasUnsynced ? { label: '未同期', cls: 'cl-chip--amber' } : { label: '未接続', cls: '' },
       signing_in: { label: '認証中', cls: 'cl-chip--amber' },
       syncing: { label: '同期中', cls: 'cl-chip--amber' },
       synced: { label: '同期済み', cls: 'cl-chip--lime' },
@@ -2068,6 +2121,21 @@ export class CornerLabApp {
           <span>保存先: <code>cornerlab_sync_v2.json</code></span>
           <span>最終同期: ${escapeHtml(lastSyncText)}</span>
         </div>
+
+        ${
+          hasUnsynced
+            ? `<div class="cl-drive-pending">
+                <span class="cl-drive-pending-text">${icon('warning', 13)}<span>ローカルに未同期の変更があります</span></span>
+                ${
+                  this.driveConfig.clientId
+                    ? `<button type="button" class="cl-btn cl-btn--active" data-action="drive-reconnect-sync" ${isBusy ? 'disabled' : ''}>
+                        ${icon('refresh', 12)}<span>${isBusy ? '接続中...' : '再接続して同期'}</span>
+                      </button>`
+                    : ''
+                }
+              </div>`
+            : ''
+        }
 
         ${
           this.driveErrorMsg
@@ -2317,6 +2385,8 @@ https://&lt;ユーザー名&gt;.github.io</div>
         id: c.id,
         wayName: c.wayName,
         rMinM: Number(c.rMin.toFixed(1)),
+        rRepM: Number(c.rRep.toFixed(1)),
+        rAvgM: Number(c.rAvg.toFixed(1)),
         effectiveRM: Number(result.effectiveRadiusM.toFixed(1)),
         arcSpanM: Number(c.arcSpanM.toFixed(1)),
         direction: this.getActiveDirection(c),
@@ -2364,10 +2434,10 @@ https://&lt;ユーザー名&gt;.github.io</div>
       return;
     }
     this.savedSessions = next;
+    this.handleLocalSyncMutation(true);
     this.renderTabs();
     this.renderActiveTab();
     this.toast(`セッション「${session.name}」を保存しました`, 'success');
-    this.scheduleDriveAutoSync();
   }
 
   private loadSessionById(id: string): void {
@@ -2415,10 +2485,24 @@ https://&lt;ユーザー名&gt;.github.io</div>
       this.driveConfig.tombstones
     );
     persistSavedSessions(next);
+    this.handleLocalSyncMutation(false);
     this.renderTabs();
     this.renderActiveTab();
     this.toast('セッションを削除しました', 'info');
-    this.scheduleDriveAutoSync();
+  }
+
+  private handleLocalSyncMutation(notifyUnsyncedToast: boolean): void {
+    if (this.driveClient.isConnected() && this.driveConfig.autoSync) {
+      this.scheduleDriveAutoSync();
+      return;
+    }
+    if (this.driveConfig.clientId) {
+      this.driveConfig.pendingSync = true;
+      saveDrivePendingSync(true);
+      if (notifyUnsyncedToast && !this.driveClient.isConnected()) {
+        this.toast('端末に保存しました（Google ドライブ未接続のため LOGS から再接続で同期できます）', 'info');
+      }
+    }
   }
 
   private buildLocalDrivePayload(): DriveSyncPayload {
@@ -2516,6 +2600,8 @@ https://&lt;ユーザー名&gt;.github.io</div>
       this.driveConfig.fileId = fileId;
       this.driveConfig.lastSyncedAt = syncedAt;
       this.driveConfig.tombstones = result.merged.deletedSessions;
+      this.driveConfig.pendingSync = false;
+      saveDrivePendingSync(false);
       saveDriveSyncMeta(syncedAt, fileId, result.merged.deletedSessions);
 
       this.driveStatus = 'synced';
@@ -2575,6 +2661,7 @@ https://&lt;ユーザー名&gt;.github.io</div>
         return;
       }
       this.savedSessions = merged;
+      this.handleLocalSyncMutation(true);
       this.renderTabs();
       this.renderActiveTab();
       this.toast(`${imported.length} 件のセッションを取り込みました`, 'success');
@@ -2598,8 +2685,15 @@ https://&lt;ユーザー名&gt;.github.io</div>
           </div>
 
           <div>
-            <strong>1. 有効旋回半径 (アウト・イン・アウト補正)</strong>
-            <div class="cl-formula-block">R_eff = R_center + min( (W_lane - 0.8) / (1 - cos(phi/2)), 0.45 * R_center, 25 )</div>
+            <strong>1. 代表半径 (14m弧長窓 R_rep) と有効旋回半径 (接線円弧 R_eff)</strong>
+            <div class="cl-formula-block">R_avg = arcSpanM / max(0.05, totalAngleRad)
+R_window = 1 / max( |sum(dTheta)| / span )   (14m 弧長窓)
+R_rep = clamp(R_window, R_min, R_avg)
+
+dw = max(0, W_lane - 0.8)
+geomDelta = max(0, dw / max(0.05, 1 - cos(phi/2)) - 0.5 * dw)
+R_eff = R_rep + min(geomDelta, min(25, max(0.85 * R_rep, 3.0 * dw)))</div>
+            <div style="margin-top:4px;font-size:11px;color:var(--text-secondary)">※ 単一点ノイズによる R_min の過小評価を抑えつつ複合コーナーの安全性を維持します。算出速度は実測GPS真値相当であり、機械式メーター表示は保安基準の傾向により実速度より +5〜12% 高めに出ます。</div>
           </div>
 
           <div>
